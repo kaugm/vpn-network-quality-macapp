@@ -110,6 +110,7 @@ The full dropdown, including the menu items below the metrics:
 - The metric that **limits the grade** (see the [weakest-link cap](#4-the-weakest-link-cap)) is shown in **bold**, and the header says so, e.g. *"Jitter limits the grade"*.
 - Hovering over a metric shows its individual 0–100 score and its weight.
 - If a recent burst of packet loss is driving the loss score, the value shows the last-minute figure, e.g. `4.2% (1 min)`.
+- While a scheduled speed test is waiting for a call to end, the header note says *"Speed test paused while microphone is in use"*.
 
 ---
 
@@ -343,13 +344,14 @@ The asymmetry is deliberate. It is more useful to warn quickly about a degraded 
 | **Latency** | `/sbin/ping` to `1.1.1.1` (by default), sent *through* the VPN. Median RTT of successful replies, plus the 95th percentile for the spike penalty. | 2 probes per second; last 60 s |
 | **Jitter** | Mean absolute difference between consecutive RTTs (RFC 3550-style inter-arrival variation, without the exponential smoothing) | Last 60 s |
 | **Packet loss** | Lost probes ÷ sent probes. A probe counts as lost after 2 s with no reply. A late reply that arrives after that is still recorded, so it isn't counted as lost. | Last 5 min (≈600 probes) **and** last 60 s (≈120 probes); the worse score counts |
-| **Upload / download** | Apple's built-in `/usr/bin/networkQuality -c -s -M 20`: JSON output, download and upload tested one after the other, at most 20 s | 20 s after launch, then every 30 min, 30 s after a network change, or on demand. Retried after 5 min if it fails. |
+| **Upload / download** | Apple's built-in `/usr/bin/networkQuality -c -s -M 20`: JSON output, download and upload tested one after the other, at most 20 s | 20 s after launch, then every 30 min, 30 s after a network change, or on demand. Retried after 5 min if it fails. Scheduled tests wait while you're on a call (see below). |
 | **VPN status** | Public IP from `api.ipify.org` and `checkip.amazonaws.com` (they must agree; `icanhazip.com` is the fallback), compared with your expected exit IPs or CIDR ranges | Every 60 s, and 3 s after a network change or wake from sleep |
 
 A few details that keep the measurements honest:
 
 - **Measure through the tunnel, to a destination beyond it.** Pinging the VPN gateway would only measure the first hop. Pinging a stable public server beyond the VPN reflects the path your call traffic actually takes.
 - **Speed tests don't pollute the other metrics.** A speed test saturates the link on purpose, which inflates latency and jitter and can cause loss. Probes sent during a speed test, plus 3 seconds afterwards while queues drain, are left out of latency, jitter and loss. The dropdown says *"Speed test running · its pings aren't scored"* while one runs.
+- **Speed tests never interrupt a call.** A speed test fills your connection for up to 20 seconds, which would freeze video and break up audio mid-meeting. So when a scheduled test is due, the app first checks whether any app is using a microphone (Zoom, Teams, Meet in a browser, FaceTime and so on). If one is, or was within the last 2 minutes, the test waits; the app checks again every 10 s and runs the test once the microphone has been idle for 2 minutes. The 2-minute gap also covers short breaks between back-to-back calls. The app only reads whether an audio input device is running; it never opens or listens to the microphone, so no microphone permission is needed. **Run Speed Test** in the menu always runs immediately.
 - **Network changes start from a clean slate.** When the network path changes (switching Wi-Fi, the VPN coming up or going down) or the Mac wakes from sleep, old measurements no longer apply. The probe history, hysteresis and throughput results are cleared, the VPN is re-checked and a new speed test is scheduled.
 - **No root privileges needed.** macOS `ping` allows intervals of 0.1 s and above without `sudo`, and `networkQuality` ships with macOS 12 and later.
 - **Self-healing probe process.** If `ping` exits (for example when the network drops), it is restarted after 3 seconds.
@@ -461,7 +463,7 @@ Because you build the app yourself on your own Mac, macOS doesn't quarantine it 
 
 | Menu item | What it does |
 |---|---|
-| **Run Speed Test** | Runs a throughput test now. It shows as *Speed Test Running…* and is disabled until the test finishes. Uses real bandwidth (roughly 20 s at full speed), so avoid it on metered connections. |
+| **Run Speed Test** | Runs a throughput test now, even if you're on a call (scheduled tests wait until calls end, but this one doesn't). It shows as *Speed Test Running…* and is disabled until the test finishes. Uses real bandwidth (roughly 20 s at full speed), so avoid it on metered connections and during calls. |
 | **VPN Exit IPs…** | Edit the list of expected VPN exit IPs and CIDR ranges. |
 | **Trust Current IP as VPN Exit** | Adds the current public IP to the list after you confirm. Only shown when the current IP isn't already trusted. **Only use it while connected to your VPN.** |
 | **Launch at Login** | Toggles starting at login. Shows an *On* badge when enabled. |
@@ -589,6 +591,7 @@ network_quality_mac_app/
 │   │   ├── Monitor.swift                 # central state: timers, windows, score pipeline
 │   │   ├── PingMonitor.swift             # long-running /sbin/ping process + output parser
 │   │   ├── SpeedTester.swift             # wraps /usr/bin/networkQuality (JSON)
+│   │   ├── MicActivity.swift             # CoreAudio check: is any microphone in use?
 │   │   ├── VPNVerifier.swift             # public IP lookups + exit-IP comparison
 │   │   └── MetricsView.swift             # SwiftUI views embedded in the NSMenu
 │   └── SelfTest/
@@ -600,8 +603,9 @@ network_quality_mac_app/
 ### Key components
 
 - **`PingMonitor`** runs one long-lived `/sbin/ping -n -i 0.5 -W 2000 <target>` process and parses its line-buffered output. Each probe becomes a `ProbeSample` (`date`, `rttMs?`, where `nil` means lost). Probes are matched by `icmp_seq`, so a reply that arrives after its timeout updates the existing sample instead of creating a duplicate. Samples older than 5 minutes are pruned.
-- **`Monitor`** is the `@MainActor` `ObservableObject` at the centre of the app. Every 5 s it takes the 5-minute and 60-second windows of probes (excluding speed-test periods), computes the `Metrics`, scores them and runs the result through `Hysteresis`. It also schedules speed tests and VPN checks, and reacts to `NWPathMonitor` path changes and wake from sleep.
+- **`Monitor`** is the `@MainActor` `ObservableObject` at the centre of the app. Every 5 s it takes the 5-minute and 60-second windows of probes (excluding speed-test periods), computes the `Metrics`, scores them and runs the result through `Hysteresis`. It also schedules speed tests (holding scheduled ones back while a microphone is in use) and VPN checks, and reacts to `NWPathMonitor` path changes and wake from sleep.
 - **`SpeedTester`** runs Apple's `networkQuality` on a background queue and parses `dl_throughput` and `ul_throughput` from its JSON output.
+- **`MicActivity`** asks CoreAudio whether any audio input device is running in any process (`kAudioDevicePropertyDeviceIsRunningSomewhere`). This is the call detector that keeps speed tests out of meetings. It reads device state only, so it needs no microphone permission and never captures audio.
 - **`VPNVerifier`** uses an ephemeral, cache-free `URLSession` with a 6 s timeout to query the IP services, validates each response as a real IP address and compares it with the expected list.
 - **`Scoring`**, **`RollingStats`**, **`Hysteresis`** and **`IPMatcher`** are pure, deterministic functions and value types in `NetQualityCore`. They have no timers, no I/O and no UI, which is what makes them easy to test.
 - **The UI** is an `NSStatusItem` with an `NSMenu`. The score header and metrics grid are SwiftUI views hosted in `NSHostingView` menu items, so the dropdown keeps native menu behaviour (keyboard navigation, separators, ⌘Q) while the custom parts stay declarative. The menu bar icon uses template SF Symbols so it follows the system appearance automatically.
@@ -667,7 +671,7 @@ These are the only network requests it makes:
 |---|---|---|---|
 | Probe target (default `1.1.1.1`) | ICMP echo for latency, jitter and loss | 2 small packets per second | ≈ 0.1 KB/s |
 | `api.ipify.org`, `checkip.amazonaws.com` (`icanhazip.com` as fallback) | Find your public IP for VPN verification | Every 60 s and on network change | A few hundred bytes per check |
-| Apple's `networkQuality` servers | Throughput test | Every 30 min by default, or on demand | Depends on your connection speed: up to 20 s at full speed in each direction |
+| Apple's `networkQuality` servers | Throughput test | Every 30 min by default (held back while a microphone is in use), or on demand | Depends on your connection speed: up to 20 s at full speed in each direction |
 
 Because the speed test uses real bandwidth, consider increasing `speedTestIntervalMinutes` on metered or capped connections such as a phone hotspot.
 
@@ -681,6 +685,7 @@ Because the speed test uses real bandwidth, consider increasing `speedTestInterv
 - **Asymmetric hysteresis.** Warn about drops fast (15 s), confirm recoveries more slowly (30 s). A grade that flaps between B and C every few seconds would teach the user to ignore it.
 - **Missing data counts as unknown, not zero.** Penalising a metric that simply hasn't been measured would make the first minute after launch, or after every network change, look like a bad connection.
 - **Verify the VPN by its outcome, not its claim.** The public IP the internet sees is ground truth. Two independent services must agree, so one bad response can't produce a false "verified".
+- **Don't let the measurement hurt the thing being measured.** Scheduled speed tests wait until no microphone is in use, because a test that saturates the link mid-call would cause exactly the glitches the app is meant to warn about.
 - **Use built-in system tools.** `/sbin/ping` and `/usr/bin/networkQuality` are on every Mac, need no root and need no third-party speed-test service or SDK. The app has **zero dependencies**.
 - **Monochrome menu bar.** Colour in the menu bar is distracting and clashes with system icons. Colour is kept for the dropdown, where it helps tell metrics apart at a glance.
 - **Letter grade in the menu bar, number in the dropdown.** "B+" is quicker to read than "88" and doesn't suggest false precision; the exact number is one click away.
@@ -693,7 +698,8 @@ Because the speed test uses real bandwidth, consider increasing `speedTestInterv
 - **ICMP isn't call traffic.** Some networks treat ICMP differently from UDP media traffic (rate limiting or de-prioritising it), which can make loss or latency look worse or better than calls actually experience.
 - **It is for awareness, not diagnosis.** The app tells you *that* the connection is degraded and *which metric* is the problem, but not *where* along the path. The cause may be something you can't fix.
 - **VPN verification depends on your exit-IP list.** If your provider changes its exit IP ranges, you will need to update the list. The app can't know a VPN's IPs without being told.
-- **The speed test uses real bandwidth**, and the most recent result is reused until the next test, so throughput can be up to 30 minutes old (by default).
+- **The speed test uses real bandwidth**, and the most recent result is reused until the next test, so throughput can be up to 30 minutes old (by default), or longer during a long call, because scheduled tests wait for the microphone to go idle.
+- **Call detection is microphone-based.** Any app using a microphone (dictation, a voice memo, a meeting where you're only listening with a muted but still-open mic) also holds back speed tests; a call in a listen-only app that never opens the microphone won't.
 - **Not notarised.** The app is ad-hoc signed for local use; see [the note on Gatekeeper](#a-note-on-gatekeeper).
 
 ---

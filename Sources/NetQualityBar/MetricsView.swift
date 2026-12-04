@@ -45,6 +45,7 @@ struct ScoreHeaderView: View {
         if let cap = monitor.result.capReason, monitor.displayedScore == monitor.result.score { return cap }
         if monitor.displayedScore != nil, monitor.result.provisional { return "Provisional · speed not measured yet" }
         if monitor.speedTestRunning { return "Speed test running · its pings aren’t scored" }
+        if monitor.speedTestDeferred { return "Speed test paused while microphone is in use" }
         return nil
     }
 }

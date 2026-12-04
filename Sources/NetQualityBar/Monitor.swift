@@ -37,6 +37,9 @@ final class Monitor: ObservableObject {
     /// Probes this long after a speed test ends are still ignored: queues take a moment to drain,
     /// and a lost probe is only reported once ping's 2 s reply wait expires.
     static let speedTestSettle: TimeInterval = 3
+    /// Scheduled speed tests wait until the microphone has been idle this long, so a test never
+    /// saturates the link during a call (or in a short gap between back-to-back calls).
+    static let micIdleBeforeSpeedTest: TimeInterval = 120
 
     // MARK: Published state
     @Published private(set) var metrics = Metrics()
@@ -46,6 +49,9 @@ final class Monitor: ObservableObject {
     @Published private(set) var lastSpeedTest: Date?
     @Published private(set) var speedTestRunning = false
     @Published private(set) var online = true
+    /// A scheduled speed test is due but waiting because a call seems to be in progress.
+    @Published private(set) var speedTestDeferred = false
+    private var micLastActive: Date?
 
     private let ping: PingMonitor
     private var hysteresis = Hysteresis(degradeAfter: 15, recoverAfter: 30)
@@ -71,9 +77,7 @@ final class Monitor: ObservableObject {
 
         addTimer(Self.scoreTick) { $0.recompute() }
         addTimer(Self.vpnCheckInterval) { $0.checkVPN() }
-        addTimer(10) { m in
-            if Date() >= m.nextSpeedTest { m.runSpeedTest() }
-        }
+        addTimer(10) { $0.speedTestTick() }
 
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let sig = "\(path.status)|" + path.availableInterfaces.map(\.name).joined(separator: ",")
@@ -175,10 +179,25 @@ final class Monitor: ObservableObject {
         nextSpeedTest = Date().addingTimeInterval(seconds)
     }
 
+    /// Runs a due speed test unless the microphone is (or was recently) in use.
+    /// Manual "Run Speed Test" bypasses this and always runs.
+    private func speedTestTick() {
+        let now = Date()
+        if MicActivity.isInUse() { micLastActive = now }
+        guard now >= nextSpeedTest else { speedTestDeferred = false; return }
+        if let last = micLastActive, now.timeIntervalSince(last) < Self.micIdleBeforeSpeedTest {
+            speedTestDeferred = true
+            return
+        }
+        speedTestDeferred = false
+        runSpeedTest()
+    }
+
     func runSpeedTest() {
         guard !speedTestRunning else { return }
         guard online else { scheduleSpeedTest(after: 60); return }
         speedTestRunning = true
+        speedTestDeferred = false
         speedTestStart = Date()
         nextSpeedTest = .distantFuture
         Task { [weak self] in
