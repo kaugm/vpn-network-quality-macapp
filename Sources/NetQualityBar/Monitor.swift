@@ -1,0 +1,202 @@
+import AppKit
+import Combine
+import Network
+import NetQualityCore
+
+/// Central state: owns the probes, computes the score and publishes it to the UI.
+@MainActor
+final class Monitor: ObservableObject {
+    // MARK: Settings (UserDefaults)
+    enum Keys {
+        static let expectedExitIPs = "expectedExitIPs"
+        static let pingTarget = "pingTarget"
+        static let speedTestMinutes = "speedTestIntervalMinutes"
+    }
+
+    var expectedExitIPs: [String] {
+        get { UserDefaults.standard.stringArray(forKey: Keys.expectedExitIPs) ?? [] }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Keys.expectedExitIPs)
+            objectWillChange.send()
+            checkVPN()
+        }
+    }
+
+    let pingTarget = UserDefaults.standard.string(forKey: Keys.pingTarget) ?? "1.1.1.1"
+    private var speedTestInterval: TimeInterval {
+        let m = UserDefaults.standard.double(forKey: Keys.speedTestMinutes)
+        return (m > 0 ? m : 30) * 60
+    }
+
+    // MARK: Windows & cadence
+    static let latencyWindow: TimeInterval = 60   // latency + jitter
+    static let lossWindow: TimeInterval = 300     // loss needs more probes to be meaningful
+    static let scoreTick: TimeInterval = 5
+    static let vpnCheckInterval: TimeInterval = 60
+    static let minProbes = 10
+    /// Probes this long after a speed test ends are still ignored: queues take a moment to drain,
+    /// and a lost probe is only reported once ping's 2 s reply wait expires.
+    static let speedTestSettle: TimeInterval = 3
+
+    // MARK: Published state
+    @Published private(set) var metrics = Metrics()
+    @Published private(set) var result = ScoreResult(score: nil, provisional: true, metricScores: [:], capReason: nil)
+    @Published private(set) var displayedScore: Int?
+    @Published private(set) var vpnStatus: VPNStatus = .checking
+    @Published private(set) var lastSpeedTest: Date?
+    @Published private(set) var speedTestRunning = false
+    @Published private(set) var online = true
+
+    private let ping: PingMonitor
+    private var hysteresis = Hysteresis(degradeAfter: 15, recoverAfter: 30)
+    private var timers: [Timer] = []
+    private var pathMonitor = NWPathMonitor()
+    private var lastPathSignature: String?
+    private var nextSpeedTest = Date.distantFuture
+    private var vpnTask: Task<Void, Never>?
+    /// Periods when a speed test was saturating the link. Probes from these periods measure the
+    /// speed test, not the connection, so they're left out of latency, jitter and loss.
+    private var excludedPeriods: [(start: Date, end: Date)] = []
+    private var speedTestStart: Date?
+
+    init() {
+        ping = PingMonitor(target: UserDefaults.standard.string(forKey: Keys.pingTarget) ?? "1.1.1.1")
+        ping.retention = Self.lossWindow
+    }
+
+    func start() {
+        ping.start()
+        checkVPN()
+        scheduleSpeedTest(after: 20)
+
+        addTimer(Self.scoreTick) { $0.recompute() }
+        addTimer(Self.vpnCheckInterval) { $0.checkVPN() }
+        addTimer(10) { m in
+            if Date() >= m.nextSpeedTest { m.runSpeedTest() }
+        }
+
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let sig = "\(path.status)|" + path.availableInterfaces.map(\.name).joined(separator: ",")
+            Task { @MainActor in self?.pathChanged(online: path.status == .satisfied, signature: sig) }
+        }
+        pathMonitor.start(queue: .global(qos: .utility))
+
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.networkReset() }
+        }
+    }
+
+    private func addTimer(_ interval: TimeInterval, _ body: @escaping (Monitor) -> Void) {
+        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor in if let self { body(self) } }
+        }
+        t.tolerance = interval * 0.1
+        RunLoop.main.add(t, forMode: .common)   // keep ticking while the menu is open
+        timers.append(t)
+    }
+
+    // MARK: Network changes
+
+    private func pathChanged(online: Bool, signature: String) {
+        self.online = online
+        guard signature != lastPathSignature else { return }
+        let first = lastPathSignature == nil
+        lastPathSignature = signature
+        if !first { networkReset() }
+    }
+
+    /// Network path changed (Wi-Fi switch, VPN up/down, wake): old measurements no longer apply.
+    private func networkReset() {
+        vpnStatus = .checking
+        hysteresis.reset()
+        ping.restart(clear: true)
+        metrics = Metrics(uploadMbps: nil, downloadMbps: nil)
+        lastSpeedTest = nil
+        excludedPeriods.removeAll()
+        recompute()
+        // Give the VPN a moment to settle before checking the exit IP.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.checkVPN() }
+        scheduleSpeedTest(after: 30)
+    }
+
+    // MARK: Score
+
+    private func recompute() {
+        let now = Date()
+        excludedPeriods.removeAll { now.timeIntervalSince($0.end) > Self.lossWindow + Self.speedTestSettle }
+        let long = ping.samples(within: Self.lossWindow, now: now).filter { !isExcluded($0.date, now: now) }
+        let short = long.filter { now.timeIntervalSince($0.date) <= Self.latencyWindow }
+        var m = metrics
+        if long.count >= Self.minProbes {
+            m.latencyMs = RollingStats.latency(short)
+            m.latencyP95Ms = RollingStats.latencyP95(short)
+            m.jitterMs = RollingStats.jitter(short)
+            m.packetLossPct = RollingStats.packetLoss(long)
+            // Only judge the short window once it holds enough probes to mean something.
+            m.recentPacketLossPct = short.count >= Self.minProbes ? RollingStats.packetLoss(short) : nil
+        } else {
+            m.latencyMs = nil; m.latencyP95Ms = nil; m.jitterMs = nil
+            m.packetLossPct = nil; m.recentPacketLossPct = nil
+        }
+        metrics = m
+        result = Scoring.score(m)
+        displayedScore = online ? hysteresis.update(raw: result.score, at: now) : hysteresis.update(raw: nil)
+    }
+
+    private func isExcluded(_ date: Date, now: Date) -> Bool {
+        if let start = speedTestStart, date >= start { return true }
+        return excludedPeriods.contains { date >= $0.start && date <= $0.end.addingTimeInterval(Self.speedTestSettle) }
+    }
+
+    // MARK: VPN
+
+    func checkVPN() {
+        vpnTask?.cancel()
+        let expected = expectedExitIPs
+        vpnTask = Task { [weak self] in
+            let status = await VPNVerifier.check(expected: expected)
+            guard !Task.isCancelled else { return }
+            self?.vpnStatus = status
+        }
+    }
+
+    var currentPublicIP: String? {
+        switch vpnStatus {
+        case .protected(let ip), .unprotected(let ip): return ip
+        case .unknown(_, let ip): return ip
+        case .checking: return nil
+        }
+    }
+
+    // MARK: Throughput
+
+    private func scheduleSpeedTest(after seconds: TimeInterval) {
+        nextSpeedTest = Date().addingTimeInterval(seconds)
+    }
+
+    func runSpeedTest() {
+        guard !speedTestRunning else { return }
+        guard online else { scheduleSpeedTest(after: 60); return }
+        speedTestRunning = true
+        speedTestStart = Date()
+        nextSpeedTest = .distantFuture
+        Task { [weak self] in
+            let r = await SpeedTester.run()
+            guard let self else { return }
+            self.speedTestRunning = false
+            if let start = self.speedTestStart { self.excludedPeriods.append((start, Date())) }
+            self.speedTestStart = nil
+            if let r {
+                self.metrics.downloadMbps = r.downloadMbps
+                self.metrics.uploadMbps = r.uploadMbps
+                self.lastSpeedTest = r.date
+                self.scheduleSpeedTest(after: self.speedTestInterval)
+            } else {
+                // Retry later rather than hammering a failing connection.
+                self.scheduleSpeedTest(after: 300)
+            }
+            self.recompute()
+        }
+    }
+}

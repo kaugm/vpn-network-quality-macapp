@@ -1,0 +1,202 @@
+import AppKit
+import Combine
+import ServiceManagement
+import SwiftUI
+import NetQualityCore
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let monitor = Monitor()
+    private var statusItem: NSStatusItem!
+    private var headerView: NSHostingView<ScoreHeaderView>!
+    private var metricsView: NSHostingView<MetricsView>!
+    private var cancellables: Set<AnyCancellable> = []
+    private var useCurrentIPItem: NSMenuItem!
+    private var speedTestItem: NSMenuItem!
+    private var loginItem: NSMenuItem!
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.button?.imagePosition = .imageLeft
+        statusItem.menu = buildMenu()
+
+        monitor.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                // objectWillChange fires before the value changes; update on the next pass.
+                DispatchQueue.main.async { self?.refreshStatusItem() }
+            }
+            .store(in: &cancellables)
+
+        refreshStatusItem()
+        monitor.start()
+    }
+
+    // MARK: Status item
+
+    private func refreshStatusItem() {
+        guard let button = statusItem.button else { return }
+        // Monochrome: template image + default label colour, so it follows the menu bar's appearance.
+        let vpn = MetricsView.vpnPresentation(monitor.vpnStatus)
+        let title = vpn.title
+        let config = NSImage.SymbolConfiguration(pointSize: 16, weight: .bold)
+        let image = NSImage(systemSymbolName: vpn.symbol, accessibilityDescription: title)?
+            .withSymbolConfiguration(config)
+        image?.isTemplate = true
+        button.image = image
+        button.contentTintColor = nil
+
+        // Letter grade only; the numeric score lives in the dropdown.
+        let grade = monitor.displayedScore.map { Grade(score: $0).rawValue } ?? "–"
+        button.attributedTitle = NSAttributedString(string: " " + grade, attributes: [
+            .font: NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .regular),
+            // Nudge the grade down so it sits centred against the shield symbol.
+            .baselineOffset: -1,
+        ])
+        let gradeText = monitor.displayedScore.map { "Network quality \(Grade(score: $0).rawValue) (\($0)/100)" } ?? "Network quality unavailable"
+        button.toolTip = "\(title) · \(gradeText)"
+
+        if statusItem.menu?.highlightedItem == nil { resizeDropdownViews() }
+    }
+
+    // MARK: Menu
+
+    /// Debug aid (`--menu-check`): build the real menu and report each custom view's size.
+    func describeMenuViews() -> String {
+        let menu = buildMenu()
+        menuWillOpen(menu)
+        return menu.items.compactMap { item in
+            item.view.map { "\(type(of: $0)): \(Int($0.frame.width))x\(Int($0.frame.height))" }
+        }.joined(separator: "\n")
+    }
+
+    private func buildMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.delegate = self
+        menu.autoenablesItems = false
+
+        // No checkmark column: every text item starts at the same inset ("Launch at Login" uses a badge instead).
+        menu.showsStateColumn = false
+
+        headerView = NSHostingView(rootView: ScoreHeaderView(monitor: monitor))
+        menu.addItem(Self.viewItem(headerView))
+        menu.addItem(.separator())
+        metricsView = NSHostingView(rootView: MetricsView(monitor: monitor))
+        menu.addItem(Self.viewItem(metricsView))
+        menu.addItem(.separator())
+        resizeDropdownViews()
+
+        speedTestItem = NSMenuItem(title: "Run Speed Test", action: #selector(runSpeedTest), keyEquivalent: "")
+        speedTestItem.target = self
+        menu.addItem(speedTestItem)
+
+        let setIPs = NSMenuItem(title: "VPN Exit IPs…", action: #selector(editExitIPs), keyEquivalent: "")
+        setIPs.target = self
+        menu.addItem(setIPs)
+
+        useCurrentIPItem = NSMenuItem(title: "Trust Current IP as VPN Exit", action: #selector(useCurrentIP), keyEquivalent: "")
+        useCurrentIPItem.target = self
+        menu.addItem(useCurrentIPItem)
+
+        menu.addItem(.separator())
+        loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLogin), keyEquivalent: "")
+        loginItem.target = self
+        menu.addItem(loginItem)
+
+        // A custom action rather than NSApplication.terminate(_:): macOS 26 auto-adds an icon to the
+        // standard Quit action, which reserves an icon column and indents "Launch at Login".
+        let quit = NSMenuItem(title: "Quit", action: #selector(quitApp), keyEquivalent: "q")
+        quit.target = self
+        menu.addItem(quit)
+        return menu
+    }
+
+    private static func viewItem(_ view: NSView) -> NSMenuItem {
+        // Stretch to the menu's width; the SwiftUI content applies the same inset on both sides.
+        view.autoresizingMask = [.width]
+        let item = NSMenuItem()
+        item.view = view
+        return item
+    }
+
+    private func resizeDropdownViews() {
+        guard let headerView, let metricsView else { return }
+        let width = max(headerView.fittingSize.width, metricsView.fittingSize.width, headerView.frame.width)
+        headerView.frame.size = NSSize(width: width, height: headerView.fittingSize.height)
+        metricsView.frame.size = NSSize(width: width, height: metricsView.fittingSize.height)
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        resizeDropdownViews()
+        speedTestItem.isEnabled = !monitor.speedTestRunning
+        speedTestItem.title = monitor.speedTestRunning ? "Speed Test Running…" : "Run Speed Test"
+        if let ip = monitor.currentPublicIP, !IPMatcher.matches(ip: ip, entries: monitor.expectedExitIPs) {
+            useCurrentIPItem.isHidden = false
+        } else {
+            useCurrentIPItem.isHidden = true
+        }
+        let loginOn = SMAppService.mainApp.status == .enabled
+        if #available(macOS 14.0, *) {
+            loginItem.badge = loginOn ? NSMenuItemBadge(string: "On") : nil
+        } else {
+            loginItem.title = loginOn ? "Launch at Login: On" : "Launch at Login"
+        }
+    }
+
+    @objc private func runSpeedTest() { monitor.runSpeedTest() }
+
+    @objc private func quitApp() { NSApp.terminate(nil) }
+
+    @objc private func useCurrentIP() {
+        guard let ip = monitor.currentPublicIP else { return }
+        let alert = NSAlert()
+        alert.messageText = "Trust \(ip) as your VPN exit IP?"
+        alert.informativeText = "Only do this while your VPN is connected. Traffic exiting from this IP will be shown as protected."
+        alert.addButton(withTitle: "Trust")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn {
+            monitor.expectedExitIPs.append(ip)
+        }
+    }
+
+    @objc private func editExitIPs() {
+        let alert = NSAlert()
+        alert.messageText = "Expected VPN Exit IPs"
+        alert.informativeText = "Traffic is shown as protected only when your public IP matches one of these. Separate entries with commas; CIDR ranges like 203.0.113.0/24 are allowed."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.stringValue = monitor.expectedExitIPs.joined(separator: ", ")
+        field.placeholderString = "203.0.113.7, 198.51.100.0/24"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let entries = IPMatcher.parseList(field.stringValue)
+        let invalid = entries.filter { !IPMatcher.isValidEntry($0) }
+        if !invalid.isEmpty {
+            let err = NSAlert()
+            err.messageText = "Invalid entries"
+            err.informativeText = invalid.joined(separator: ", ")
+            err.runModal()
+            return
+        }
+        monitor.expectedExitIPs = entries
+    }
+
+    @objc private func toggleLogin() {
+        do {
+            if SMAppService.mainApp.status == .enabled {
+                try SMAppService.mainApp.unregister()
+            } else {
+                try SMAppService.mainApp.register()
+            }
+        } catch {
+            let alert = NSAlert(error: error)
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+        }
+    }
+}
