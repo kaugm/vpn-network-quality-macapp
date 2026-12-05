@@ -4,7 +4,17 @@ import SwiftUI
 let app = NSApplication.shared
 let args = CommandLine.arguments
 
-if args.contains("--menu-check") {
+if let i = args.firstIndex(of: "--icon-sheet"), i + 1 < args.count {
+    // Debug aid: render the menu bar icon in every VPN state and grade to a PNG.
+    // Usage: NetQualityBar --icon-sheet out.png
+    do {
+        try ShieldImage.writeSheet(to: URL(fileURLWithPath: args[i + 1]))
+        exit(0)
+    } catch {
+        print("icon sheet failed: \(error)")
+        exit(1)
+    }
+} else if args.contains("--menu-check") {
     // Debug aid: print the sizes of the dropdown's custom views, as built for the real menu.
     MainActor.assumeIsolated { print(AppDelegate().describeMenuViews()) }
     exit(0)

@@ -236,6 +236,35 @@ tests.append(("shieldIcon", {
     expect(ShieldIcon.state(vpnVerified: nil, leakFailure: true, previous: .protected) == .protected)
 }))
 
+tests.append(("shieldOutline", {
+    // One fifth more of the outline is dotted per letter; +/− don't change it; no grade = all dots.
+    expect(ShieldOutline.dottedFraction(for: .aPlus) == 0)
+    expect(ShieldOutline.dottedFraction(for: .aMinus) == 0)
+    expect(ShieldOutline.dottedFraction(for: .bPlus) == 0.2)
+    expect(ShieldOutline.dottedFraction(for: .cMinus) == 0.4)
+    expect(ShieldOutline.dottedFraction(for: .d) == 0.6)
+    expect(ShieldOutline.dottedFraction(for: .f) == 0.8)
+    expect(ShieldOutline.dottedFraction(for: nil) == 1)
+
+    // The outline starts at 12 o'clock, runs clockwise and closes.
+    let line = ShieldOutline.polyline
+    expect(line.first == CGPoint(x: 9, y: 1.4) && line.last == line.first)
+    expect(line[1].x > line[0].x)
+
+    let solid = ShieldOutline.layout(dottedFraction: 0)
+    expect(solid.dots.isEmpty && solid.solidIsClosed)
+    let allDots = ShieldOutline.layout(dottedFraction: 1)
+    expect(allDots.solid.isEmpty && !allDots.dots.isEmpty)
+
+    // More dots for each lower grade; B's dots stay on the upper right, and the solid stretch
+    // always ends back at 12 o'clock.
+    let counts = [0.2, 0.4, 0.6, 0.8].map { ShieldOutline.layout(dottedFraction: $0).dots.count }
+    expect(counts == counts.sorted() && Set(counts).count == 4)
+    let b = ShieldOutline.layout(dottedFraction: 0.2)
+    expect(b.dots.allSatisfy { $0.x > 9 && $0.y < 9 })
+    expect(b.solid.last.map { abs($0.x - 9) < 0.01 && abs($0.y - 1.4) < 0.01 } == true)
+}))
+
 tests.append(("leakReportSummary", {
     let r = LeakReport(outcomes: [
         .wifi: .fail(value: "on", detail: ""), .ipv6: .pass(value: "none", detail: ""),

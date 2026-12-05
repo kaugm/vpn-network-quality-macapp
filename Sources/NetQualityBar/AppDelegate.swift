@@ -20,7 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.imagePosition = .imageLeft
+        statusItem.button?.imagePosition = .imageOnly
         statusItem.menu = buildMenu()
 
         monitor.objectWillChange
@@ -39,7 +39,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refreshStatusItem() {
         guard let button = statusItem.button else { return }
-        // Monochrome: template image + default label colour, so it follows the menu bar's appearance.
+        // Monochrome template image, so it follows the menu bar's appearance. The shield's inside shows
+        // the VPN state and its outline the letter grade; the +/− and the score live in the dropdown.
         let vpn = MetricsView.vpnPresentation(monitor.vpnStatus)
         let leaks = monitor.leakReport.failures
         let verified: Bool? = {
@@ -51,23 +52,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }()
         let icon = ShieldIcon.state(vpnVerified: verified, leakFailure: !leaks.isEmpty, previous: shieldIcon)
         shieldIcon = icon
-        let symbol = icon.rawValue
         let title = icon == .leak ? "Leak: " + leaks.map(\.title).joined(separator: ", ") : vpn.title
-        let config = NSImage.SymbolConfiguration(pointSize: 16, weight: .bold)
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)?
-            .withSymbolConfiguration(config)
-        image?.isTemplate = true
-        button.image = image
-        button.contentTintColor = nil
-
-        // Letter grade only; the numeric score lives in the dropdown.
-        let grade = monitor.displayedScore.map { Grade(score: $0).rawValue } ?? "–"
-        button.attributedTitle = NSAttributedString(string: " " + grade, attributes: [
-            .font: NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .regular),
-            // Nudge the grade down so it sits centred against the shield symbol.
-            .baselineOffset: -1,
-        ])
+        let grade = monitor.displayedScore.map(Grade.init(score:))
         let gradeText = monitor.displayedScore.map { "Network quality \(Grade(score: $0).rawValue) (\($0)/100)" } ?? "Network quality unavailable"
+        button.image = ShieldImage.make(icon: icon, grade: grade, accessibilityDescription: "\(title), \(gradeText)")
+        button.contentTintColor = nil
+        button.title = ""
         button.toolTip = "\(title) · \(gradeText)"
 
         if statusItem.menu?.highlightedItem == nil { resizeDropdownViews() }
