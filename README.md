@@ -2,7 +2,7 @@
 
 **A native macOS menu bar app that answers two questions at a glance: *"Is my traffic actually going through my VPN?"* and *"Is my connection good enough for a video call right now?"***
 
-The app (built as **NetQualityBar**) sits in the macOS menu bar as a single shield icon: what's inside the shield shows the VPN status, and how much of its outline is solid shows the network quality grade. Click it and a small dropdown shows the numeric 0–100 **Network Quality Score**, the five measurements behind it, which metric is holding the grade back, and the public IP your traffic is leaving from.
+The app (built as **NetQualityBar**) sits in the macOS menu bar as a single shield icon: the letter inside is the network quality grade, and the shield itself shows the VPN status (solid when verified, faded when not, with a badge when a leak check fails). Click it and a small dropdown shows the numeric 0–100 **Network Quality Score**, the five measurements behind it, which metric is holding the grade back, and the public IP your traffic is leaving from.
 
 - **Native and lightweight:** Swift, AppKit and SwiftUI. No Electron, no third-party dependencies, no Dock icon.
 - **Built for video calls over a VPN:** metric weights and thresholds come from what breaks real-time audio and video (packet loss and jitter), not from what makes a speed test look good (raw bandwidth).
@@ -55,7 +55,7 @@ The tools I had answered neither question well:
 - **VPN clients** report their own connection state, not whether the internet actually sees my traffic arriving from the VPN's exit IP.
 - **Checking manually** (opening "what is my IP" sites, running `ping` in Terminal) works, but nobody does it before every call.
 
-So I built a small menu bar app that answers both questions continuously and at a glance. A shield tells me if my traffic is verified as leaving through the VPN, and its outline shows a grade, measured *through* the tunnel, for how a video call is likely to go. One look at the menu bar is enough.
+So I built a small menu bar app that answers both questions continuously and at a glance. A shield tells me if my traffic is verified as leaving through the VPN, and the letter inside it, measured *through* the tunnel, tells me how a video call is likely to go. One look at the menu bar is enough.
 
 ---
 
@@ -63,34 +63,22 @@ So I built a small menu bar app that answers both questions continuously and at 
 
 ### Menu bar
 
-<img src="docs/images/menu-bar-icons.png" alt="The menu bar icon in every state on light and dark menu bars. Rows: protected (empty shield), leak detected (exclamation mark inside), not protected (slashed shield). Columns A, B, C, D, F and no grade: the outline is solid at A, and each lower grade turns a further fifth of it into dots from 12 o'clock clockwise; with no grade yet it is all dots." width="100%">
+<img src="docs/images/menu-bar-icons.png" alt="The menu bar icon in every state on light and dark menu bars. Rows: protected (solid shield with the grade letter inside), leak detected (the same with a round exclamation-mark badge on the top-right corner), not protected (faded shield outline, letter still solid). Columns A, B, C, D, F and no grade (a dash)." width="100%">
 
 *Every icon state at 2× on light and dark menu bars, rendered by the app's own `--icon-sheet` mode (see [Debugging aids](#debugging-aids)).*
 
-The menu bar item is one monochrome shield, drawn as a template image so it fits in with the system's own icons in light mode, dark mode and on tinted menu bars. It carries two things at once.
+The menu bar item is one monochrome shield, drawn as a template image so it fits in with the system's own icons in light mode, dark mode and on tinted menu bars.
 
-**Inside the shield: the VPN.**
-
-| Icon | Meaning |
+| What you see | Meaning |
 |---|---|
-| Empty shield | **VPN verified, no leaks:** your public IP matches one of your expected VPN exit IPs and no [leak check](#leak-check) failed |
-| Exclamation mark inside | **VPN verified, leak detected:** your traffic leaves through the VPN, but at least one leak check failed. Which one is listed in the dropdown. |
-| Slash through the shield | **Not via VPN** (public IP doesn't match), **VPN down**, or **VPN unverified** (no exit IPs configured, or the IP lookup failed or was inconclusive). This outranks the leak checks. |
+| **Letter inside the shield** | The network quality grade: `A`, `B`, `C`, `D` or `F`. Only the letter is shown; the +/− and the 0–100 score are in the dropdown. A dash (`–`) means the first measurements are still being collected. |
+| **Solid outline** | **VPN verified:** your public IP matches one of your expected VPN exit IPs |
+| **Round `!` badge** on the top-right corner | **VPN verified, leak detected:** your traffic leaves through the VPN, but at least one [leak check](#leak-check) failed. Which one is listed in the dropdown. |
+| **Faded outline** | **Not via VPN** (public IP doesn't match), **VPN down**, or **VPN unverified** (no exit IPs configured, or the IP lookup failed or was inconclusive). This outranks the leak checks, so there's no badge. The letter stays solid, because the network grade is still measured. |
 
-While a public IP lookup is in progress (after a network change or wake), the icon keeps its last state; at launch it starts slashed until the first lookup verifies the exit.
+While a public IP lookup is in progress (after a network change or wake), the icon keeps its last state; at launch the outline starts faded until the first lookup verifies the exit.
 
-**The outline: the network quality grade.** The more of the outline is solid, the better the connection. Starting at 12 o'clock and running clockwise, each step down the grade scale turns another fifth of the outline into dots:
-
-| Grade | Outline |
-|:---:|---|
-| **A** | Fully solid |
-| **B** | Dotted from 12 to about 2 o'clock |
-| **C** | Dotted from 12 to about 4 o'clock |
-| **D** | Dotted from 12 to about 7 o'clock |
-| **F** | Dotted from 12 to about 10 o'clock |
-| no grade yet | Dotted all the way round (the first seconds after launch) |
-
-Only the letter is shown this way: `A+`, `A` and `A−` all draw the same outline. The exact grade and the 0–100 score are in the dropdown, and hovering over the icon shows a tooltip with both, e.g. `VPN verified · Network quality A− (91/100)`.
+Hovering over the icon shows a tooltip with the VPN state and the exact grade and score, e.g. `VPN verified · Network quality A− (91/100)`.
 
 ### Dropdown
 
@@ -253,7 +241,7 @@ Gallery view with several HD streams uses a few Mbps.
 
 ### 3. Score, letter grade and description
 
-The final score maps to a letter grade (shown in the dropdown, and by the shield's outline in the menu bar) and a plain-English description (shown in the dropdown). The colour band is the same one used for the per-metric dots.
+The final score maps to a letter grade (its letter inside the menu bar shield, the full grade in the dropdown) and a plain-English description (shown in the dropdown). The colour band is the same one used for the per-metric dots.
 
 | Numeric score | Letter grade | Description | Colour band | What to expect on a video call |
 |---|:---:|---|:---:|---|
@@ -338,7 +326,7 @@ The weighted average is **88 (B+)**, but jitter scores 50, which caps the overal
 **A missing measurement counts as unknown, not as zero.** The app never penalises a metric it hasn't been able to measure yet.
 
 - **Provisional:** the speed test runs about 20 seconds after launch, so for the first moments only latency, loss and jitter are known. The score is then computed from the weights that *are* known (re-normalised over 85% instead of 100%), and the dropdown says *"Provisional · speed not measured yet"*.
-- **Unavailable:** if latency, packet loss or jitter isn't available yet (fewer than 10 probes collected), no score is shown. The dropdown says *"Measuring…"* (or *"Offline"* when there is no network) and the shield's outline in the menu bar is dotted all the way round.
+- **Unavailable:** if latency, packet loss or jitter isn't available yet (fewer than 10 probes collected), no score is shown. The dropdown says *"Measuring…"* (or *"Offline"* when there is no network) and the menu bar shield shows `–` instead of a letter.
 - **Total failure:** if 50% or more of probes are lost and latency or jitter can't be measured, the score is **0 (F)** with the note *"No replies from the measurement target"*. A dead connection is a real result, not missing data.
 
 ### 7. Hysteresis: keeping the grade steady
@@ -398,7 +386,7 @@ How it works:
 - **Trust Current IP as VPN Exit:** connect to your VPN, open the dropdown and choose this item. You will be asked to confirm, and the current public IP is added to the list. The item only appears when the current IP isn't already trusted.
 - **VPN Exit IPs…:** edit the full list. Separate entries with commas, spaces, semicolons or new lines. Invalid entries are rejected with a message naming them.
 
-With nothing configured, the shield stays slashed, because the app can't verify what it hasn't been told to expect.
+With nothing configured, the menu bar shield's outline stays faded, because the app can't verify what it hasn't been told to expect.
 
 ### Leak check
 
@@ -490,8 +478,8 @@ The app is then at `build/NetQualityBar.app`. Open it from Finder or with `open 
 
 ### Step 4: First-run setup
 
-1. Look for the **shield** in the menu bar. Its outline is dotted all the way round for the first few seconds while probes are collected, then a provisional grade appears. A full grade follows once the first speed test finishes, about 20–40 seconds after launch.
-2. **Connect to your VPN**, open the dropdown and choose **Trust Current IP as VPN Exit**, or enter your provider's ranges with **VPN Exit IPs…**. The slash disappears from the shield once the public IP matches.
+1. Look for the **shield** in the menu bar. It shows `–` inside for the first few seconds while probes are collected, then a provisional grade appears. A full grade follows once the first speed test finishes, about 20–40 seconds after launch.
+2. **Connect to your VPN**, open the dropdown and choose **Trust Current IP as VPN Exit**, or enter your provider's ranges with **VPN Exit IPs…**. The shield's outline turns solid once the public IP matches.
 3. Optional: choose **Launch at Login** so the app starts automatically. It uses macOS's `SMAppService`, so it appears in *System Settings → General → Login Items*.
 
 ### A note on Gatekeeper
@@ -633,7 +621,7 @@ network_quality_mac_app/
 │   │   ├── RollingStats.swift            # median, p95, jitter, loss, Hysteresis
 │   │   ├── IPMatcher.swift               # IPv4/IPv6 + CIDR matching via inet_pton
 │   │   ├── LeakCheck.swift               # leak check rules and report, menu bar shield state
-│   │   └── ShieldOutline.swift           # menu bar shield geometry: grade → dotted outline
+│   │   └── MenuBarShield.swift           # what the menu bar shield shows: letter, outline, badge
 │   ├── NetQualityBar/                    # the app
 │   │   ├── main.swift                    # entry point + debug flags
 │   │   ├── AppDelegate.swift             # status item, menu, settings dialogs, login item
@@ -661,7 +649,7 @@ network_quality_mac_app/
 - **`VPNVerifier`** uses an ephemeral, cache-free `URLSession` with a 6 s timeout to query the IP services, validates each response as a real IP address and compares it with the expected list.
 - **`LeakChecker`** gathers the leak check inputs (IPv6 lookups, the DNS whoami lookup with a timeout, CoreWLAN, CoreLocation, the time zone settings) and hands them to **`LeakRules`** in `NetQualityCore`, which decides pass, fail or unconfirmed.
 - **`Scoring`**, **`RollingStats`**, **`Hysteresis`** and **`IPMatcher`** are pure, deterministic functions and value types in `NetQualityCore`. They have no timers, no I/O and no UI, which is what makes them easy to test.
-- **The UI** is an `NSStatusItem` with an `NSMenu`. The score header and metrics grid are SwiftUI views hosted in `NSHostingView` menu items, so the dropdown keeps native menu behaviour (keyboard navigation, separators, ⌘Q) while the custom parts stay declarative. The menu bar icon is drawn in code by `ShieldImage` from the geometry in `ShieldOutline`, and marked as a template image so it follows the system appearance automatically.
+- **The UI** is an `NSStatusItem` with an `NSMenu`. The score header and metrics grid are SwiftUI views hosted in `NSHostingView` menu items, so the dropdown keeps native menu behaviour (keyboard navigation, separators, ⌘Q) while the custom parts stay declarative. The menu bar icon is drawn in code by `ShieldImage` from the state in `MenuBarShield`, and marked as a template image so it follows the system appearance automatically.
 
 ---
 
@@ -696,7 +684,7 @@ It covers:
 | `leakInterfaces` | Wired-only passes; Wi-Fi, cellular or a non-wired primary link fails |
 | `leakLocalSettings` | Wi-Fi, Location Services and time zone rules, including automatic time zone |
 | `shieldIcon` | Which shield shows for each VPN and leak state, including while a lookup is in progress |
-| `shieldOutline` | Grade → dotted share of the outline (+/− ignored, no grade = all dots); the outline starts at 12 o'clock and runs clockwise; lower grades get more dots |
+| `menuBarShield` | The letter shown for each grade (+/− dropped, `–` with no grade); faded outline only when not verified through the VPN; badge only for a leak |
 | `leakReportSummary` | Failure and pass counts of a leak report |
 
 > **Why a custom runner instead of XCTest?** XCTest ships with the full Xcode app, not the Command Line Tools. A small executable test target keeps the project buildable and testable with nothing more than `xcode-select --install`.
@@ -756,8 +744,8 @@ Because the speed test uses real bandwidth, consider increasing `speedTestInterv
 - **Don't let the measurement hurt the thing being measured.** Scheduled speed tests wait until no microphone is in use, because a test that saturates the link mid-call would cause exactly the glitches the app is meant to warn about.
 - **Use built-in system tools.** `/sbin/ping` and `/usr/bin/networkQuality` are on every Mac, need no root and need no third-party speed-test service or SDK. The app has **zero dependencies**.
 - **Monochrome menu bar.** Colour in the menu bar is distracting and clashes with system icons. Colour is kept for the dropdown, where it helps tell metrics apart at a glance.
-- **One icon, two signals.** The menu bar shows a single shield instead of a shield plus a letter. Its inside answers "is the VPN working?" and its outline answers "how good is the connection?". The outline is read by shape, not by reading a letter: the more of it is solid, the better. It steps once per letter (A, B, C, D, F), because finer steps can't be told apart at 16 points.
-- **Letter in the outline, detail in the dropdown.** A grade is quicker to take in than "88" and doesn't suggest false precision; the +/− and the exact number are one click (or a hover) away.
+- **One icon, three signals.** The menu bar shows a single shield. The letter inside answers "how good is the connection?", the outline answers "is my traffic going through the VPN?" (solid or faded) and a badge flags a failed leak check. The letter stays readable in every state, so a bad grade is never hidden behind a VPN warning.
+- **Letter in the menu bar, detail in the dropdown.** "B" is quicker to read than "88" and doesn't suggest false precision; the +/− and the exact number are one click (or a hover) away.
 
 ---
 

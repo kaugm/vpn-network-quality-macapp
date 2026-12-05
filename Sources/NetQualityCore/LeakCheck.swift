@@ -156,7 +156,7 @@ public struct LeakReport: Equatable, Sendable {
 }
 
 /// The menu bar shield. VPN routing comes first: if traffic isn't verified as leaving through the
-/// VPN, the shield is slashed whatever the leak checks say. Only a verified exit can show leaks.
+/// VPN, the shield is shown as unprotected whatever the leak checks say. Only a verified exit can show leaks.
 public enum ShieldIcon: String, Sendable {
     /// Verified exit, no leak check failed.
     case protected = "shield"

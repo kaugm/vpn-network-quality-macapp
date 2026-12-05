@@ -39,8 +39,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refreshStatusItem() {
         guard let button = statusItem.button else { return }
-        // Monochrome template image, so it follows the menu bar's appearance. The shield's inside shows
-        // the VPN state and its outline the letter grade; the +/− and the score live in the dropdown.
+        // Monochrome template image, so it follows the menu bar's appearance: the grade letter inside the
+        // shield, a faded outline when not verified through the VPN, a "!" badge for a failed leak check.
+        // The +/− and the score live in the dropdown.
         let vpn = MetricsView.vpnPresentation(monitor.vpnStatus)
         let leaks = monitor.leakReport.failures
         let verified: Bool? = {
