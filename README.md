@@ -2,10 +2,6 @@
 
 **A native macOS menu bar app that answers two questions at a glance: *"Is my traffic actually going through my VPN?"* and *"Is my connection good enough for a video call right now?"***
 
-<p align="center">
-  <img src="docs/images/menu-bar.png" alt="Menu bar: a shield with a check mark (VPN verified) next to the grade B" height="37">
-</p>
-
 The app (built as **NetQualityBar**) sits in the macOS menu bar and shows a shield icon (VPN status) next to a letter grade (network quality). Click it and a small dropdown shows the numeric 0–100 **Network Quality Score**, the five measurements behind it, which metric is holding the grade back, and the public IP your traffic is leaving from.
 
 - **Native and lightweight:** Swift, AppKit and SwiftUI. No Electron, no third-party dependencies, no Dock icon.
