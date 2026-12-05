@@ -1,0 +1,12 @@
+[Interface]
+PrivateKey = ${client_private_key}
+Address = ${client_address}
+DNS = ${dns}
+
+[Peer]
+PublicKey = ${server_public_key}
+PresharedKey = ${preshared_key}
+Endpoint = ${endpoint}
+# Full tunnel: IPv4 and IPv6 both leave from the server.
+AllowedIPs = 0.0.0.0/0, ::/0
+PersistentKeepalive = 25

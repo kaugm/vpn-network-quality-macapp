@@ -1,0 +1,57 @@
+#!/bin/bash
+set -euxo pipefail
+export DEBIAN_FRONTEND=noninteractive
+
+# The instance only reaches the internet once its Elastic IP is attached,
+# which can land a few seconds after boot. Retry until apt works.
+for i in $(seq 1 60); do
+  apt-get update && break
+  sleep 5
+done
+apt-get install -y wireguard unbound
+
+# --- IP forwarding ---------------------------------------------------------
+cat > /etc/sysctl.d/99-wireguard.conf <<'SYSCTL'
+net.ipv4.ip_forward = 1
+net.ipv6.conf.all.forwarding = 1
+# Keep taking the default route from router advertisements with forwarding on.
+net.ipv6.conf.all.accept_ra = 2
+net.ipv6.conf.default.accept_ra = 2
+SYSCTL
+sysctl --system
+
+# --- WireGuard -------------------------------------------------------------
+WAN_IF=$(ip -4 route show default | awk '{print $5; exit}')
+
+umask 077
+cat > /etc/wireguard/wg0.conf <<WG
+[Interface]
+Address = ${server_address}
+ListenPort = ${listen_port}
+PrivateKey = ${server_private_key}
+PostUp = iptables -t nat -A POSTROUTING -s ${tunnel_cidr} -o $WAN_IF -j MASQUERADE; iptables -A FORWARD -i %i -j ACCEPT; iptables -A FORWARD -o %i -m state --state RELATED,ESTABLISHED -j ACCEPT; ip6tables -t nat -A POSTROUTING -s ${tunnel_cidr_ipv6} -o $WAN_IF -j MASQUERADE; ip6tables -A FORWARD -i %i -j ACCEPT; ip6tables -A FORWARD -o %i -m state --state RELATED,ESTABLISHED -j ACCEPT
+PostDown = iptables -t nat -D POSTROUTING -s ${tunnel_cidr} -o $WAN_IF -j MASQUERADE; iptables -D FORWARD -i %i -j ACCEPT; iptables -D FORWARD -o %i -m state --state RELATED,ESTABLISHED -j ACCEPT; ip6tables -t nat -D POSTROUTING -s ${tunnel_cidr_ipv6} -o $WAN_IF -j MASQUERADE; ip6tables -D FORWARD -i %i -j ACCEPT; ip6tables -D FORWARD -o %i -m state --state RELATED,ESTABLISHED -j ACCEPT
+
+[Peer]
+PublicKey = ${client_public_key}
+PresharedKey = ${preshared_key}
+AllowedIPs = ${client_tunnel_ip}/32, ${client_tunnel_ip6}/128
+WG
+umask 022
+
+systemctl enable --now wg-quick@wg0
+
+# --- Unbound: recursive DNS on the tunnel address only --------------------
+cat > /etc/unbound/unbound.conf.d/wireguard.conf <<'UNBOUND'
+server:
+  interface: ${server_tunnel_ip}
+  ip-freebind: yes
+  access-control: ${tunnel_cidr} allow
+  do-ip6: yes
+  hide-identity: yes
+  hide-version: yes
+  qname-minimisation: yes
+UNBOUND
+
+systemctl enable unbound
+systemctl restart unbound
