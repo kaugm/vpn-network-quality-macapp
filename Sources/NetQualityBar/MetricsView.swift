@@ -14,7 +14,7 @@ extension QualityBand {
 /// Horizontal inset shared by the dropdown's custom views; used on both sides so margins are even.
 let dropdownInset: CGFloat = 14
 
-/// Top of the dropdown: numeric score + grade. A native menu separator follows it.
+/// Top of the dropdown: "Network Quality" title, numeric score + grade. A native menu separator follows it.
 struct ScoreHeaderView: View {
     @ObservedObject var monitor: Monitor
 
@@ -23,13 +23,15 @@ struct ScoreHeaderView: View {
             if let score = monitor.displayedScore {
                 let grade = Grade(score: score)
                 HStack(alignment: .firstTextBaseline) {
-                    Text("\(score)  ").font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                    Text("Network Quality  ").font(.system(size: 13, weight: .bold))
+                        + Text("\(score)  ").font(.system(size: 13, weight: .semibold)).monospacedDigit()
                         + Text(grade.rawValue).foregroundColor(.secondary)
                     Spacer(minLength: 12)
                     Text(grade.interpretation).foregroundStyle(.secondary)
                 }
             } else {
-                Text(monitor.online ? "Measuring…" : "Offline").font(.system(size: 13, weight: .semibold))
+                Text("Network Quality  ").font(.system(size: 13, weight: .bold))
+                    + Text(monitor.online ? "Measuring…" : "Offline").font(.system(size: 13, weight: .semibold))
             }
             if let note = scoreNote {
                 Text(note).font(.caption).foregroundStyle(.secondary)
@@ -154,5 +156,64 @@ struct MetricsView: View {
         case .unknown(let reason, let ip):
             return ("shield.slash", "VPN unverified", ip, reason)
         }
+    }
+}
+
+/// Leak checks: one row per check, a coloured dot for the verdict and the observed value.
+struct LeakCheckView: View {
+    @ObservedObject var monitor: Monitor
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Leak check").font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 12)
+                Text(summary).foregroundStyle(.secondary)
+            }
+            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 4) {
+                ForEach(LeakCheckKind.allCases, id: \.self) { kind in
+                    row(kind, monitor.leakReport.outcomes[kind])
+                }
+            }
+        }
+        .font(.system(size: 13))
+        .padding(.horizontal, dropdownInset)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var summary: String {
+        let r = monitor.leakReport
+        let fails = r.failures.count
+        if fails > 0 { return fails == 1 ? "1 issue" : "\(fails) issues" }
+        if r.outcomes.count < LeakCheckKind.allCases.count { return "Checking…" }
+        let unknown = LeakCheckKind.allCases.count - r.passCount
+        return unknown == 0 ? "All clear" : "\(unknown) unconfirmed"
+    }
+
+    @ViewBuilder
+    private func row(_ kind: LeakCheckKind, _ outcome: LeakOutcome?) -> some View {
+        let color: Color = {
+            switch outcome {
+            case .pass: return .green
+            case .fail: return .red
+            default: return Color.secondary.opacity(0.4)
+            }
+        }()
+        let failed = outcome?.isFail == true
+        GridRow {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(kind.title).fontWeight(failed ? .semibold : .regular).fixedSize()
+            Text(outcome?.value ?? "–")
+                .monospacedDigit()
+                .fontWeight(failed ? .semibold : .regular)
+                .foregroundStyle(failed ? Color.primary : Color.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .frame(maxWidth: 190, alignment: .trailing)
+                .padding(.leading, 12)
+        }
+        .help(outcome.map { "\($0.value) · \($0.detail)" } ?? "Not checked yet")
     }
 }

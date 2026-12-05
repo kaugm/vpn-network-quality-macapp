@@ -7,6 +7,7 @@ The app (built as **NetQualityBar**) sits in the macOS menu bar and shows a shie
 - **Native and lightweight:** Swift, AppKit and SwiftUI. No Electron, no third-party dependencies, no Dock icon.
 - **Built for video calls over a VPN:** metric weights and thresholds come from what breaks real-time audio and video (packet loss and jitter), not from what makes a speed test look good (raw bandwidth).
 - **VPN verification you can trust:** the app doesn't take the VPN client's word for "Connected". It checks the public IP the internet actually sees against the exit IPs you expect.
+- **Leak check:** IPv6, DNS, stray network links, Wi-Fi, Location Services and time zone are checked too, so your traffic or location can't get out another way while the exit IP looks right.
 - **No grade flapping:** rolling windows, a weakest-link cap and hysteresis keep the grade steady and honest.
 - **Tested scoring engine:** the scoring logic lives in its own module with a self-test suite that runs on every build.
 
@@ -26,6 +27,7 @@ The app (built as **NetQualityBar**) sits in the macOS menu bar and shows a shie
    - [Hysteresis: keeping the grade steady](#7-hysteresis-keeping-the-grade-steady)
 4. [How the measurements are taken](#how-the-measurements-are-taken)
 5. [VPN verification](#vpn-verification)
+   - [Leak check](#leak-check)
 6. [Installation](#installation)
 7. [Using the app](#using-the-app)
 8. [Configuration](#configuration)
@@ -61,7 +63,7 @@ So I built a small menu bar app that answers both questions continuously and at 
 
 | Menu bar | Dropdown |
 |:---:|:---:|
-| <img src="docs/images/menu-bar.png" alt="Menu bar item: shield with a check mark and the grade B" height="37"> | <img src="docs/images/dropdown.png" alt="Dropdown showing score 94 (A, Excellent), the five metrics with green dots, and VPN verified" width="270"> |
+| <img src="docs/images/menu-bar.png" alt="Menu bar item: shield and the grade B" height="37"> | <img src="docs/images/dropdown.png" alt="Dropdown showing score 94 (A, Excellent), the five metrics with green dots, and VPN verified" width="270"> |
 
 *Menu bar captured from the running app on macOS 26; dropdown rendered by the app's own `--snapshot` mode (see [Debugging aids](#debugging-aids)). The public IP in the dropdown has been replaced with a documentation-range address.*
 
@@ -71,9 +73,11 @@ The menu bar item is deliberately monochrome so it fits in with the system's own
 
 | Icon | SF Symbol | Meaning |
 |---|---|---|
-| Shield with check mark | `checkmark.shield` | **VPN verified:** your public IP matches one of your expected VPN exit IPs |
-| Slashed shield | `shield.slash` | **Not via VPN** (public IP doesn't match) **or VPN unverified** (no exit IPs configured, or the IP lookup failed or was inconclusive) |
-| Plain shield | `shield` | **Checking:** a public IP lookup is in progress (at launch, after a network change or after waking from sleep) |
+| Shield | `shield` | **VPN verified, no leaks:** your public IP matches one of your expected VPN exit IPs and no [leak check](#leak-check) failed |
+| Shield with exclamation mark | `exclamationmark.shield` | **VPN verified, leak detected:** your traffic leaves through the VPN, but at least one leak check failed |
+| Slashed shield | `shield.slash` | **Not via VPN** (public IP doesn't match), **VPN down**, or **VPN unverified** (no exit IPs configured, or the IP lookup failed or was inconclusive). This outranks the leak checks. |
+
+While a public IP lookup is in progress (after a network change or wake), the icon keeps its last state; at launch it starts slashed until the first lookup verifies the exit.
 
 Next to the shield is the **letter grade** (`A+` to `D−`, or `F`). It shows `–` while the first measurements are collected. Hovering over the item shows a tooltip with the VPN state and the numeric score, e.g. `VPN verified · Network quality A− (91/100)`.
 
@@ -381,6 +385,32 @@ How it works:
 
 With nothing configured, the shield stays slashed, because the app can't verify what it hasn't been told to expect.
 
+### Leak check
+
+A verified IPv4 exit IP doesn't prove that nothing else gets out. The leak check runs alongside VPN verification and looks for the other ways your traffic, or your physical location, can escape. It assumes a setup where the Mac is wired to a router that carries every packet through the tunnel.
+
+| Check | How it's measured | Passes when | Fails when |
+|---|---|---|---|
+| **IPv6** | Requests to IPv6-only lookup services (`api6.ipify.org`, `ipv6.icanhazip.com`). These hosts have no IPv4 address, so an answer proves IPv6 reaches the internet. | No IPv6 connectivity, or the IPv6 address is in your expected exit list | IPv6 reaches the internet from an address that isn't an expected exit |
+| **DNS resolver** | Looks up `whoami.akamai.net` through the system resolver, the way every app does. The answer is the public IP of the resolver that queried Akamai on your behalf. | That resolver is one of your VPN exit IPs or a trusted resolver | The resolver is somewhere else, typically the local ISP's |
+| **Network links** | The interfaces `NWPathMonitor` reports as usable | Only wired Ethernet links are active | Wi-Fi or cellular is active, or the primary link isn't wired |
+| **Wi-Fi** | CoreWLAN: is the radio powered on? | Radio off, or no Wi-Fi hardware | Radio on: the Mac can join a network on its own or scan nearby access points |
+| **Location Services** | `CLLocationManager.locationServicesEnabled()` | Off | On: any app or website you allow can read your physical location |
+| **Time zone** | The system time zone (shown in the row), and the "Set time zone automatically" setting | Set manually and matches the expected time zone you set | Automatic time zone is on (it follows your physical location), or the zone doesn't match |
+
+Checks that can't be decided (a lookup failed, or the expected value isn't set yet) show a grey dot and count as **unconfirmed**, not as failures. They don't change the menu bar icon.
+
+**Cadence.** The network checks (IPv6, DNS, Location Services) run with every VPN check: every 60 s and after a network change or wake. Network links and Wi-Fi run every 10 s and whenever you open the menu. The time zone only changes when you travel, so it runs at launch, hourly, and when you change the expected time zone.
+
+**Notifications.** When a check newly fails, or the exit IP changes to one you haven't listed, the app posts a macOS notification. It asks for permission the first time.
+
+**Setting it up.** Choose **Leak Check Settings…** in the menu:
+
+- **Trusted DNS resolvers:** if the router sends DNS through the tunnel to a public resolver (for example Cloudflare) instead of one on the VPN server, the resolver's IP won't be your exit IP. List it here (CIDR ranges are allowed). If DNS is answered on the VPN server itself, your exit IP is enough and this can stay empty.
+- **Expected time zone:** the VPN exit's time zone, for example `America/Chicago`. Set the Mac's time zone to the same value by hand in System Settings → General → Date & Time, with "Set time zone automatically" off.
+
+**What it can't check: the router's kill switch.** Testing it means taking the tunnel down, so do it by hand after any router change: stop WireGuard on the server (or block its port) and confirm the Mac loses internet access instead of falling back to the local connection. If the kill switch works, a tunnel failure shows up in the app as offline, never as *Not via VPN* with a local IP.
+
 ---
 
 ## Installation
@@ -446,7 +476,7 @@ The app is then at `build/NetQualityBar.app`. Open it from Finder or with `open 
 ### Step 4: First-run setup
 
 1. Look for the **shield** in the menu bar. The grade shows `–` for the first few seconds while probes are collected, then a provisional grade appears. A full grade follows once the first speed test finishes, about 20–40 seconds after launch.
-2. **Connect to your VPN**, open the dropdown and choose **Trust Current IP as VPN Exit**, or enter your provider's ranges with **VPN Exit IPs…**. The shield gets a check mark once the public IP matches.
+2. **Connect to your VPN**, open the dropdown and choose **Trust Current IP as VPN Exit**, or enter your provider's ranges with **VPN Exit IPs…**. The slash disappears from the shield once the public IP matches.
 3. Optional: choose **Launch at Login** so the app starts automatically. It uses macOS's `SMAppService`, so it appears in *System Settings → General → Login Items*.
 
 ### A note on Gatekeeper
@@ -512,6 +542,8 @@ defaults delete local.netqualitybar
 | `pingTarget` | string | `1.1.1.1` | Host that latency, jitter and loss probes are sent to |
 | `speedTestIntervalMinutes` | number | `30` | Minutes between automatic speed tests |
 | `expectedExitIPs` | array of strings | empty | Expected VPN exit IPs and CIDR ranges (normally edited from the menu) |
+| `trustedDNSResolvers` | array of strings | empty | DNS resolver IPs and CIDR ranges that pass the leak check besides the exit IPs (edited from **Leak Check Settings…**) |
+| `expectedTimeZone` | string | not set | Time zone the Mac should report, e.g. `America/Chicago` (edited from **Leak Check Settings…**) |
 
 ---
 
@@ -548,6 +580,7 @@ flowchart LR
         PM[PingMonitor]
         ST[SpeedTester]
         VV[VPNVerifier]
+        LC[LeakChecker]
         MON["Monitor<br/>(ObservableObject)"]
         UI["AppDelegate<br/>status item + menu<br/>MetricsView / ScoreHeaderView"]
     end
@@ -557,6 +590,7 @@ flowchart LR
         SC["Scoring<br/>thresholds · weights · cap · grade"]
         HY[Hysteresis]
         IPM[IPMatcher]
+        LR[LeakRules]
     end
 
     PING --> PM --> MON
@@ -565,6 +599,8 @@ flowchart LR
     NW --> MON
     MON --> RS --> SC --> HY --> MON
     VV --> IPM
+    IP --> LC --> LR
+    LC --> MON
     MON --> UI
 ```
 
@@ -580,7 +616,8 @@ network_quality_mac_app/
 │   ├── NetQualityCore/                   # pure logic, no UI: fully unit-tested
 │   │   ├── Scoring.swift                 # metric thresholds, weights, weakest-link cap, grades
 │   │   ├── RollingStats.swift            # median, p95, jitter, loss, Hysteresis
-│   │   └── IPMatcher.swift               # IPv4/IPv6 + CIDR matching via inet_pton
+│   │   ├── IPMatcher.swift               # IPv4/IPv6 + CIDR matching via inet_pton
+│   │   └── LeakCheck.swift               # leak check rules and report
 │   ├── NetQualityBar/                    # the app
 │   │   ├── main.swift                    # entry point + debug flags
 │   │   ├── AppDelegate.swift             # status item, menu, settings dialogs, login item
@@ -589,6 +626,8 @@ network_quality_mac_app/
 │   │   ├── SpeedTester.swift             # wraps /usr/bin/networkQuality (JSON)
 │   │   ├── MicActivity.swift             # CoreAudio check: is any microphone in use?
 │   │   ├── VPNVerifier.swift             # public IP lookups + exit-IP comparison
+│   │   ├── LeakChecker.swift             # gathers leak check inputs (IPv6, DNS, Wi-Fi, location, time zone)
+│   │   ├── Notifier.swift                # macOS notifications for new failures
 │   │   └── MetricsView.swift             # SwiftUI views embedded in the NSMenu
 │   └── SelfTest/
 │       └── main.swift                    # self-test runner for NetQualityCore
@@ -603,6 +642,7 @@ network_quality_mac_app/
 - **`SpeedTester`** runs Apple's `networkQuality` on a background queue and parses `dl_throughput` and `ul_throughput` from its JSON output.
 - **`MicActivity`** asks CoreAudio whether any audio input device is running in any process (`kAudioDevicePropertyDeviceIsRunningSomewhere`). This is the call detector that keeps speed tests out of meetings. It reads device state only, so it needs no microphone permission and never captures audio.
 - **`VPNVerifier`** uses an ephemeral, cache-free `URLSession` with a 6 s timeout to query the IP services, validates each response as a real IP address and compares it with the expected list.
+- **`LeakChecker`** gathers the leak check inputs (IPv6 lookups, the DNS whoami lookup with a timeout, CoreWLAN, CoreLocation, the time zone settings) and hands them to **`LeakRules`** in `NetQualityCore`, which decides pass, fail or unconfirmed.
 - **`Scoring`**, **`RollingStats`**, **`Hysteresis`** and **`IPMatcher`** are pure, deterministic functions and value types in `NetQualityCore`. They have no timers, no I/O and no UI, which is what makes them easy to test.
 - **The UI** is an `NSStatusItem` with an `NSMenu`. The score header and metrics grid are SwiftUI views hosted in `NSHostingView` menu items, so the dropdown keeps native menu behaviour (keyboard navigation, separators, ⌘Q) while the custom parts stay declarative. The menu bar icon uses template SF Symbols so it follows the system appearance automatically.
 
@@ -634,6 +674,11 @@ It covers:
 | `rollingStats` | Median, nearest-rank p95, jitter and loss calculations |
 | `hysteresisDelaysChanges` | The displayed score drops after 15 s and rises after 30 s, not sooner |
 | `ipMatching` | IPv4, IPv6 and CIDR matching, including invalid entries and prefix edge cases |
+| `leakIPv6` | IPv6 passes with no connectivity or an expected exit, fails otherwise; global-address detection |
+| `leakDNS` | Resolvers pass when they're an exit or trusted, fail otherwise, and are unconfirmed when nothing is configured |
+| `leakInterfaces` | Wired-only passes; Wi-Fi, cellular or a non-wired primary link fails |
+| `leakLocalSettings` | Wi-Fi, Location Services and time zone rules, including automatic time zone |
+| `leakReportSummary` | Failure and pass counts of a leak report |
 
 > **Why a custom runner instead of XCTest?** XCTest ships with the full Xcode app, not the Command Line Tools. A small executable test target keeps the project buildable and testable with nothing more than `xcode-select --install`.
 
@@ -667,6 +712,8 @@ These are the only network requests it makes:
 |---|---|---|---|
 | Probe target (default `1.1.1.1`) | ICMP echo for latency, jitter and loss | 2 small packets per second | ≈ 0.1 KB/s |
 | `api.ipify.org`, `checkip.amazonaws.com` (`icanhazip.com` as fallback) | Find your public IP for VPN verification | Every 60 s and on network change | A few hundred bytes per check |
+| `api6.ipify.org`, `ipv6.icanhazip.com` | Leak check: does IPv6 reach the internet? | With every VPN check | A few hundred bytes per check |
+| `whoami.akamai.net` (a DNS lookup) | Leak check: which resolver answers your DNS? | With every VPN check | One DNS query |
 | Apple's `networkQuality` servers | Throughput test | Every 30 min by default (held back while a microphone is in use), or on demand | Depends on your connection speed: up to 20 s at full speed in each direction |
 
 Because the speed test uses real bandwidth, consider increasing `speedTestIntervalMinutes` on metered or capped connections such as a phone hotspot.
@@ -694,6 +741,8 @@ Because the speed test uses real bandwidth, consider increasing `speedTestInterv
 - **ICMP isn't call traffic.** Some networks treat ICMP differently from UDP media traffic (rate limiting or de-prioritising it), which can make loss or latency look worse or better than calls actually experience.
 - **It is for awareness, not diagnosis.** The app tells you *that* the connection is degraded and *which metric* is the problem, but not *where* along the path. The cause may be something you can't fix.
 - **VPN verification depends on your exit-IP list.** If your provider changes its exit IP ranges, you will need to update the list. The app can't know a VPN's IPs without being told.
+- **The leak check covers this Mac, not the router.** It can't test the router's kill switch without taking the tunnel down, and it can't see the router's own traffic. See [Leak check](#leak-check).
+- **The DNS check sees one resolver at a time.** macOS caches the whoami answer for its TTL, so a DNS change can take a few minutes to show.
 - **The speed test uses real bandwidth**, and the most recent result is reused until the next test, so throughput can be up to 30 minutes old (by default), or longer during a long call, because scheduled tests wait for the microphone to go idle.
 - **Call detection is microphone-based.** Any app using a microphone (dictation, a voice memo, a meeting where you're only listening with a muted but still-open mic) also holds back speed tests; a call in a listen-only app that never opens the microphone won't.
 - **Not notarised.** The app is ad-hoc signed for local use; see [the note on Gatekeeper](#a-note-on-gatekeeper).

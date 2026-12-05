@@ -11,6 +11,8 @@ final class Monitor: ObservableObject {
         static let expectedExitIPs = "expectedExitIPs"
         static let pingTarget = "pingTarget"
         static let speedTestMinutes = "speedTestIntervalMinutes"
+        static let trustedResolvers = "trustedDNSResolvers"
+        static let expectedTimeZone = "expectedTimeZone"
     }
 
     var expectedExitIPs: [String] {
@@ -20,6 +22,31 @@ final class Monitor: ObservableObject {
             objectWillChange.send()
             checkVPN()
         }
+    }
+
+    /// DNS resolvers (IPs/CIDRs) that are fine to see besides the VPN exit, e.g. a public resolver
+    /// the router reaches through the tunnel.
+    var trustedResolvers: [String] {
+        get { UserDefaults.standard.stringArray(forKey: Keys.trustedResolvers) ?? [] }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Keys.trustedResolvers)
+            objectWillChange.send()
+            runLeakChecks()
+        }
+    }
+
+    /// The time zone the Mac should report: the VPN exit's, not where you physically are.
+    var expectedTimeZone: String? {
+        get { UserDefaults.standard.string(forKey: Keys.expectedTimeZone) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Keys.expectedTimeZone)
+            objectWillChange.send()
+            refreshTimeZoneCheck()
+        }
+    }
+
+    private var leakSettings: LeakChecker.Settings {
+        .init(expectedExits: expectedExitIPs, trustedResolvers: trustedResolvers, expectedTimeZone: expectedTimeZone)
     }
 
     let pingTarget = UserDefaults.standard.string(forKey: Keys.pingTarget) ?? "1.1.1.1"
@@ -33,6 +60,7 @@ final class Monitor: ObservableObject {
     static let lossWindow: TimeInterval = 300     // loss needs more probes to be meaningful
     static let scoreTick: TimeInterval = 5
     static let vpnCheckInterval: TimeInterval = 60
+    static let timeZoneCheckInterval: TimeInterval = 3600
     static let minProbes = 10
     /// Probes this long after a speed test ends are still ignored: queues take a moment to drain,
     /// and a lost probe is only reported once ping's 2 s reply wait expires.
@@ -46,6 +74,8 @@ final class Monitor: ObservableObject {
     @Published private(set) var result = ScoreResult(score: nil, provisional: true, metricScores: [:], capReason: nil)
     @Published private(set) var displayedScore: Int?
     @Published private(set) var vpnStatus: VPNStatus = .checking
+    @Published private(set) var leakReport = LeakReport()
+    @Published private(set) var leakCheckRunning = false
     @Published private(set) var lastSpeedTest: Date?
     @Published private(set) var speedTestRunning = false
     @Published private(set) var online = true
@@ -60,6 +90,9 @@ final class Monitor: ObservableObject {
     private var lastPathSignature: String?
     private var nextSpeedTest = Date.distantFuture
     private var vpnTask: Task<Void, Never>?
+    private var leakTask: Task<Void, Never>?
+    private var links: [LinkInfo] = []
+    private let notifier = Notifier()
     /// Periods when a speed test was saturating the link. Probes from these periods measure the
     /// speed test, not the connection, so they're left out of latency, jitter and loss.
     private var excludedPeriods: [(start: Date, end: Date)] = []
@@ -77,11 +110,19 @@ final class Monitor: ObservableObject {
 
         addTimer(Self.scoreTick) { $0.recompute() }
         addTimer(Self.vpnCheckInterval) { $0.checkVPN() }
+        // Local leak checks (Wi-Fi, links) are cheap: catch a radio being switched on quickly.
+        addTimer(10) { $0.refreshLocalLeakChecks() }
+        refreshTimeZoneCheck()
+        addTimer(Self.timeZoneCheckInterval) { $0.refreshTimeZoneCheck() }
         addTimer(10) { $0.speedTestTick() }
 
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let sig = "\(path.status)|" + path.availableInterfaces.map(\.name).joined(separator: ",")
-            Task { @MainActor in self?.pathChanged(online: path.status == .satisfied, signature: sig) }
+            let links = LeakChecker.links(from: path)
+            Task { @MainActor in
+                self?.links = links
+                self?.pathChanged(online: path.status == .satisfied, signature: sig)
+            }
         }
         pathMonitor.start(queue: .global(qos: .utility))
 
@@ -160,8 +201,60 @@ final class Monitor: ObservableObject {
         let expected = expectedExitIPs
         vpnTask = Task { [weak self] in
             let status = await VPNVerifier.check(expected: expected)
-            guard !Task.isCancelled else { return }
-            self?.vpnStatus = status
+            guard !Task.isCancelled, let self else { return }
+            if case .unprotected(let ip) = status, !self.isUnprotected(self.vpnStatus) {
+                self.notifier.post(id: "vpn", title: "Not via VPN",
+                                   body: "Your public IP is \(ip), which isn't an expected VPN exit.")
+            }
+            self.vpnStatus = status
+        }
+        runLeakChecks()
+    }
+
+    private func isUnprotected(_ s: VPNStatus) -> Bool {
+        if case .unprotected = s { return true } else { return false }
+    }
+
+    // MARK: Leak checks
+
+    func runLeakChecks() {
+        leakTask?.cancel()
+        let settings = leakSettings
+        let links = links
+        leakCheckRunning = true
+        leakTask = Task { [weak self] in
+            var report = await LeakChecker.run(settings, links: links)
+            guard !Task.isCancelled, let self else { return }
+            // The time zone runs on its own hourly schedule: keep its latest result.
+            report.outcomes[.timeZone] = self.leakReport.outcomes[.timeZone] ?? LeakChecker.timeZone(settings)
+            self.leakCheckRunning = false
+            self.apply(report)
+        }
+    }
+
+    /// Re-evaluates the checks that need no network, keeping the latest network results.
+    func refreshLocalLeakChecks() {
+        var report = leakReport
+        for (kind, outcome) in LeakChecker.local(links: links).outcomes {
+            report.outcomes[kind] = outcome
+        }
+        apply(report)
+    }
+
+    /// Re-evaluates the time zone check: at launch, hourly, and when the expected zone changes.
+    func refreshTimeZoneCheck() {
+        var report = leakReport
+        report.outcomes[.timeZone] = LeakChecker.timeZone(leakSettings)
+        apply(report)
+    }
+
+    private func apply(_ report: LeakReport) {
+        let before = Set(leakReport.failures)
+        if report != leakReport { leakReport = report }
+        for kind in report.failures where !before.contains(kind) {
+            let outcome = report.outcomes[kind]!
+            notifier.post(id: "leak.\(kind.rawValue)", title: "Possible leak: \(kind.title)",
+                          body: "\(outcome.value) · \(outcome.detail)")
         }
     }
 

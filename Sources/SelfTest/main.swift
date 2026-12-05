@@ -179,6 +179,72 @@ tests.append(("ipMatching", {
     expect(IPMatcher.parseList("1.2.3.4, 5.6.7.0/24\n::1") == ["1.2.3.4", "5.6.7.0/24", "::1"])
 }))
 
+tests.append(("leakIPv6", {
+    let exits = ["203.0.113.7", "2001:db8::/32"]
+    expect(LeakRules.ipv6(observed: nil, hasGlobalIPv6: false, expected: exits).isPass)
+    if case .unknown = LeakRules.ipv6(observed: nil, hasGlobalIPv6: true, expected: exits) {} else { expect(false) }
+    expect(LeakRules.ipv6(observed: "2001:db8::5", hasGlobalIPv6: true, expected: exits).isPass)
+    expect(LeakRules.ipv6(observed: "3fff::1", hasGlobalIPv6: true, expected: exits).isFail)
+    expect(LeakRules.isGlobalIPv6("3fff:0:1::1"))
+    expect(!LeakRules.isGlobalIPv6("fe80::1"))
+    expect(!LeakRules.isGlobalIPv6("fd00::1"))
+    expect(!LeakRules.isGlobalIPv6("1.2.3.4"))
+}))
+
+tests.append(("leakDNS", {
+    let exits = ["203.0.113.7"]
+    expect(LeakRules.dns(resolvers: ["203.0.113.7"], expectedExits: exits, trustedResolvers: []).isPass)
+    expect(LeakRules.dns(resolvers: ["172.70.1.2"], expectedExits: exits, trustedResolvers: ["172.64.0.0/13"]).isPass)
+    let leak = LeakRules.dns(resolvers: ["203.0.113.7", "181.39.64.96"], expectedExits: exits, trustedResolvers: [])
+    expect(leak.isFail)
+    expect(leak.value == "181.39.64.96")
+    if case .unknown = LeakRules.dns(resolvers: nil, expectedExits: exits, trustedResolvers: []) {} else { expect(false) }
+    if case .unknown = LeakRules.dns(resolvers: ["1.1.1.1"], expectedExits: [], trustedResolvers: []) {} else { expect(false) }
+}))
+
+tests.append(("leakInterfaces", {
+    let eth = LinkInfo(name: "en5", type: .wired)
+    expect(LeakRules.interfaces([eth, eth]).isPass)
+    expect(LeakRules.interfaces([eth, LinkInfo(name: "en0", type: .wifi)]).isFail)
+    expect(LeakRules.interfaces([LinkInfo(name: "en0", type: .wifi)]).isFail)
+    expect(LeakRules.interfaces([LinkInfo(name: "bridge100", type: .other)]).isFail)
+    if case .unknown = LeakRules.interfaces([LinkInfo(name: "lo0", type: .loopback)]) {} else { expect(false) }
+}))
+
+tests.append(("leakLocalSettings", {
+    expect(LeakRules.wifi(powerOn: true).isFail)
+    expect(LeakRules.wifi(powerOn: false).isPass)
+    expect(LeakRules.wifi(powerOn: nil).isPass)
+    expect(LeakRules.locationServices(enabled: true).isFail)
+    expect(LeakRules.locationServices(enabled: false).isPass)
+    expect(LeakRules.timeZone(current: "America/Chicago", expected: "America/Chicago", autoTimeZone: false).isPass)
+    expect(LeakRules.timeZone(current: "America/Chicago", expected: "America/Chicago", autoTimeZone: true).isFail)
+    expect(LeakRules.timeZone(current: "America/Chicago", expected: "America/Chicago", autoTimeZone: true).value == "America/Chicago")
+    expect(LeakRules.timeZone(current: "Europe/Lisbon", expected: "America/Chicago", autoTimeZone: true).isFail)
+    expect(LeakRules.timeZone(current: "Europe/Lisbon", expected: nil, autoTimeZone: true).isFail)
+    if case .unknown = LeakRules.timeZone(current: "America/Chicago", expected: "America/Chicago", autoTimeZone: nil) {} else { expect(false) }
+    expect(LeakRules.timeZone(current: "Europe/Lisbon", expected: "America/Chicago", autoTimeZone: nil).isFail)
+    if case .unknown = LeakRules.timeZone(current: "Europe/Lisbon", expected: nil, autoTimeZone: false) {} else { expect(false) }
+}))
+
+tests.append(("shieldIcon", {
+    expect(ShieldIcon.state(vpnVerified: true, leakFailure: false, previous: nil) == .protected)
+    expect(ShieldIcon.state(vpnVerified: true, leakFailure: true, previous: nil) == .leak)
+    expect(ShieldIcon.state(vpnVerified: false, leakFailure: false, previous: .protected) == .unprotected)
+    expect(ShieldIcon.state(vpnVerified: false, leakFailure: true, previous: nil) == .unprotected)
+    expect(ShieldIcon.state(vpnVerified: nil, leakFailure: false, previous: nil) == .unprotected)
+    expect(ShieldIcon.state(vpnVerified: nil, leakFailure: true, previous: .protected) == .protected)
+}))
+
+tests.append(("leakReportSummary", {
+    let r = LeakReport(outcomes: [
+        .wifi: .fail(value: "on", detail: ""), .ipv6: .pass(value: "none", detail: ""),
+        .dns: .unknown(value: "", detail: ""), .timeZone: .fail(value: "", detail: ""),
+    ])
+    expect(r.failures == [.wifi, .timeZone])
+    expect(r.passCount == 1)
+}))
+
 for (name, t) in tests { t(); print("ran \(name)") }
 print("\(checks) checks, \(failures) failures")
 exit(failures == 0 ? 0 : 1)

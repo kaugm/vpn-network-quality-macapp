@@ -22,6 +22,8 @@ if args.contains("--menu-check") {
                 ScoreHeaderView(monitor: monitor)
                 Divider().padding(.horizontal, 10)
                 MetricsView(monitor: monitor)
+                Divider().padding(.horizontal, 10)
+                LeakCheckView(monitor: monitor)
             }
             .padding(.vertical, 5)
             .frame(width: 270)
@@ -32,7 +34,7 @@ if args.contains("--menu-check") {
                 let rep = NSBitmapImageRep(cgImage: cg)
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
             }
-            print("score=\(monitor.displayedScore.map(String.init) ?? "nil") raw=\(monitor.result.score.map(String.init) ?? "nil") provisional=\(monitor.result.provisional) vpn=\(monitor.vpnStatus) metrics=\(monitor.metrics)")
+            print("score=\(monitor.displayedScore.map(String.init) ?? "nil") raw=\(monitor.result.score.map(String.init) ?? "nil") provisional=\(monitor.result.provisional) vpn=\(monitor.vpnStatus) leaks=\(monitor.leakReport.outcomes.map { "\($0.key.rawValue):\($0.value)" }.sorted()) metrics=\(monitor.metrics)")
             exit(0)
         }
     }

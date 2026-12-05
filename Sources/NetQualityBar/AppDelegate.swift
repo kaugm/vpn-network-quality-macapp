@@ -10,6 +10,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var headerView: NSHostingView<ScoreHeaderView>!
     private var metricsView: NSHostingView<MetricsView>!
+    private var leakView: NSHostingView<LeakCheckView>!
+    /// Last shield shown, kept while a VPN lookup is in progress.
+    private var shieldIcon: ShieldIcon?
     private var cancellables: Set<AnyCancellable> = []
     private var useCurrentIPItem: NSMenuItem!
     private var speedTestItem: NSMenuItem!
@@ -38,9 +41,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let button = statusItem.button else { return }
         // Monochrome: template image + default label colour, so it follows the menu bar's appearance.
         let vpn = MetricsView.vpnPresentation(monitor.vpnStatus)
-        let title = vpn.title
+        let leaks = monitor.leakReport.failures
+        let verified: Bool? = {
+            switch monitor.vpnStatus {
+            case .protected: return true
+            case .unprotected, .unknown: return false
+            case .checking: return nil
+            }
+        }()
+        let icon = ShieldIcon.state(vpnVerified: verified, leakFailure: !leaks.isEmpty, previous: shieldIcon)
+        shieldIcon = icon
+        let symbol = icon.rawValue
+        let title = icon == .leak ? "Leak: " + leaks.map(\.title).joined(separator: ", ") : vpn.title
         let config = NSImage.SymbolConfiguration(pointSize: 16, weight: .bold)
-        let image = NSImage(systemSymbolName: vpn.symbol, accessibilityDescription: title)?
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)?
             .withSymbolConfiguration(config)
         image?.isTemplate = true
         button.image = image
@@ -84,6 +98,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         metricsView = NSHostingView(rootView: MetricsView(monitor: monitor))
         menu.addItem(Self.viewItem(metricsView))
         menu.addItem(.separator())
+        leakView = NSHostingView(rootView: LeakCheckView(monitor: monitor))
+        menu.addItem(Self.viewItem(leakView))
+        menu.addItem(.separator())
         resizeDropdownViews()
 
         speedTestItem = NSMenuItem(title: "Run Speed Test", action: #selector(runSpeedTest), keyEquivalent: "")
@@ -97,6 +114,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         useCurrentIPItem = NSMenuItem(title: "Trust Current IP as VPN Exit", action: #selector(useCurrentIP), keyEquivalent: "")
         useCurrentIPItem.target = self
         menu.addItem(useCurrentIPItem)
+
+        let leakSettings = NSMenuItem(title: "Leak Check Settings…", action: #selector(editLeakSettings), keyEquivalent: "")
+        leakSettings.target = self
+        menu.addItem(leakSettings)
 
         menu.addItem(.separator())
         loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLogin), keyEquivalent: "")
@@ -120,13 +141,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func resizeDropdownViews() {
-        guard let headerView, let metricsView else { return }
-        let width = max(headerView.fittingSize.width, metricsView.fittingSize.width, headerView.frame.width)
+        guard let headerView, let metricsView, let leakView else { return }
+        let width = max(headerView.fittingSize.width, metricsView.fittingSize.width,
+                        leakView.fittingSize.width, headerView.frame.width)
         headerView.frame.size = NSSize(width: width, height: headerView.fittingSize.height)
         metricsView.frame.size = NSSize(width: width, height: metricsView.fittingSize.height)
+        leakView.frame.size = NSSize(width: width, height: leakView.fittingSize.height)
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        monitor.refreshLocalLeakChecks()
         resizeDropdownViews()
         speedTestItem.isEnabled = !monitor.speedTestRunning
         speedTestItem.title = monitor.speedTestRunning ? "Speed Test Running…" : "Run Speed Test"
@@ -184,6 +208,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         monitor.expectedExitIPs = entries
+    }
+
+    @objc private func editLeakSettings() {
+        let alert = NSAlert()
+        alert.messageText = "Leak Check Settings"
+        alert.informativeText = "DNS lookups pass when the resolver is one of your VPN exit IPs or listed here (IPs or CIDR ranges). The time zone should be the VPN exit's, not where you are."
+
+        let resolverLabel = NSTextField(labelWithString: "Trusted DNS resolvers (besides your VPN exit IPs):")
+        let resolvers = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        resolvers.stringValue = monitor.trustedResolvers.joined(separator: ", ")
+        resolvers.placeholderString = "e.g. 172.64.0.0/13"
+
+        let tzLabel = NSTextField(labelWithString: "Expected time zone:")
+        let tz = NSComboBox(frame: NSRect(x: 0, y: 0, width: 320, height: 26))
+        tz.addItems(withObjectValues: TimeZone.knownTimeZoneIdentifiers.sorted())
+        tz.completes = true
+        tz.numberOfVisibleItems = 15
+        tz.stringValue = monitor.expectedTimeZone ?? ""
+        tz.placeholderString = "e.g. America/Chicago"
+
+        let stack = NSStackView(views: [resolverLabel, resolvers, tzLabel, tz])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        stack.setCustomSpacing(14, after: resolvers)
+        for v in [resolvers, tz] { v.widthAnchor.constraint(equalToConstant: 320).isActive = true }
+        stack.frame = NSRect(x: 0, y: 0, width: 320, height: stack.fittingSize.height)
+        alert.accessoryView = stack
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.initialFirstResponder = resolvers
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let entries = IPMatcher.parseList(resolvers.stringValue)
+        let invalid = entries.filter { !IPMatcher.isValidEntry($0) }
+        let zone = tz.stringValue.trimmingCharacters(in: .whitespaces)
+        var problems: [String] = []
+        if !invalid.isEmpty { problems.append("Invalid resolver entries: " + invalid.joined(separator: ", ")) }
+        if !zone.isEmpty && TimeZone(identifier: zone) == nil { problems.append("Unknown time zone: \(zone)") }
+        if !problems.isEmpty {
+            let err = NSAlert()
+            err.messageText = "Settings not saved"
+            err.informativeText = problems.joined(separator: "\n")
+            err.runModal()
+            return
+        }
+        monitor.trustedResolvers = entries
+        monitor.expectedTimeZone = zone.isEmpty ? nil : zone
     }
 
     @objc private func toggleLogin() {
