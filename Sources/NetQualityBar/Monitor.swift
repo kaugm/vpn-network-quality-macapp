@@ -97,6 +97,9 @@ final class Monitor: ObservableObject {
     /// speed test, not the connection, so they're left out of latency, jitter and loss.
     private var excludedPeriods: [(start: Date, end: Date)] = []
     private var speedTestStart: Date?
+    /// Last public IPv4 and IPv6 address VPN checks saw (keyed by "is IPv6"), to notice the exit
+    /// changing without a local network change.
+    private var lastExitIPs: [Bool: String] = [:]
 
     init() {
         ping = PingMonitor(target: UserDefaults.standard.string(forKey: Keys.pingTarget) ?? "1.1.1.1")
@@ -154,15 +157,30 @@ final class Monitor: ObservableObject {
     /// Network path changed (Wi-Fi switch, VPN up/down, wake): old measurements no longer apply.
     private func networkReset() {
         vpnStatus = .checking
+        // The next VPN check records the new exit IP without counting it as a change.
+        lastExitIPs.removeAll()
+        resetMeasurements()
+        // Give the VPN a moment to settle before checking the exit IP.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.checkVPN() }
+    }
+
+    /// Drops latency, jitter, loss and throughput history and starts measuring afresh.
+    private func resetMeasurements() {
         hysteresis.reset()
         ping.restart(clear: true)
         metrics = Metrics(uploadMbps: nil, downloadMbps: nil)
         lastSpeedTest = nil
         excludedPeriods.removeAll()
         recompute()
-        // Give the VPN a moment to settle before checking the exit IP.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.checkVPN() }
         scheduleSpeedTest(after: 30)
+    }
+
+    /// The public exit IP changed without a local network change, e.g. a VPN on the router
+    /// connecting or switching servers. Probes lost during the switch-over (and the old path's
+    /// throughput) don't describe the new path, so start measuring afresh.
+    private func exitIPChanged(from old: String, to new: String) {
+        NSLog("NetQualityBar: exit IP changed from \(old) to \(new); resetting measurements")
+        resetMeasurements()
     }
 
     // MARK: Score
@@ -207,6 +225,15 @@ final class Monitor: ObservableObject {
                                    body: "Your public IP is \(ip), which isn't an expected VPN exit.")
             }
             self.vpnStatus = status
+            // A failed lookup says nothing about the exit: keep the last known IP. Compare per
+            // address family: one lookup service can answer over IPv6 when the others fail.
+            if let ip = Self.publicIP(of: status) {
+                let v6 = ip.contains(":")
+                if let previous = self.lastExitIPs[v6], previous != ip {
+                    self.exitIPChanged(from: previous, to: ip)
+                }
+                self.lastExitIPs[v6] = ip
+            }
         }
         runLeakChecks()
     }
@@ -258,8 +285,10 @@ final class Monitor: ObservableObject {
         }
     }
 
-    var currentPublicIP: String? {
-        switch vpnStatus {
+    var currentPublicIP: String? { Self.publicIP(of: vpnStatus) }
+
+    private static func publicIP(of status: VPNStatus) -> String? {
+        switch status {
         case .protected(let ip), .unprotected(let ip): return ip
         case .unknown(_, let ip): return ip
         case .checking: return nil
