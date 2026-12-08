@@ -7,7 +7,7 @@ The app (built as **NetQualityBar**) sits in the macOS menu bar as a single shie
 - **Native and lightweight:** Swift, AppKit and SwiftUI. No Electron, no third-party dependencies, no Dock icon.
 - **Built for video calls over a VPN:** metric weights and thresholds come from what breaks real-time audio and video (packet loss and jitter), not from what makes a speed test look good (raw bandwidth).
 - **VPN verification you can trust:** the app doesn't take the VPN client's word for "Connected". It checks the public IP the internet actually sees against the exit IPs you expect.
-- **Leak check:** IPv6, DNS, stray network links, Wi-Fi, Location Services and time zone are checked too, so your traffic or location can't get out another way while the exit IP looks right.
+- **Leak check:** routes, DNS, IPv6, stray network links, Wi-Fi, Location Services and time zone are checked too, so your traffic or location can't get out another way while the exit IP looks right.
 - **No grade flapping:** rolling windows, a weakest-link cap and hysteresis keep the grade steady and honest.
 - **Tested scoring engine:** the scoring logic lives in its own module with a self-test suite that runs on every build.
 
@@ -390,29 +390,136 @@ With nothing configured, the menu bar shield's outline stays faded, because the 
 
 ### Leak check
 
-A verified IPv4 exit IP doesn't prove that nothing else gets out. The leak check runs alongside VPN verification and looks for the other ways your traffic, or your physical location, can escape. It assumes a setup where the Mac is wired to a router that carries every packet through the tunnel.
+A verified exit IP proves that *some* traffic leaves through the VPN. It doesn't prove that *all* of it does. The leak check looks for the other ways your traffic, or your physical location, can get out. Each check is a row in the **Leak check** section of the dropdown, with a coloured dot:
 
-| Check | How it's measured | Passes when | Fails when |
+- **Green:** passed.
+- **Red:** failed. The menu bar shield gets a `!` badge, and you get a notification the first time it fails.
+- **Grey:** unconfirmed. The check couldn't decide, for example because a lookup failed or a setting isn't filled in yet. Grey never changes the menu bar icon.
+
+Hover over a row to see why it passed or failed.
+
+#### Summary
+
+| Check | Question it answers | How often it runs | Network use |
 |---|---|---|---|
-| **IPv6** | Requests to IPv6-only lookup services (`api6.ipify.org`, `ipv6.icanhazip.com`). These hosts have no IPv4 address, so an answer proves IPv6 reaches the internet. | No IPv6 connectivity, or the IPv6 address is in your expected exit list | IPv6 reaches the internet from an address that isn't an expected exit |
-| **DNS resolver** | Looks up `whoami.akamai.net` through the system resolver, the way every app does. The answer is the public IP of the resolver that queried Akamai on your behalf. | That resolver is one of your VPN exit IPs or a trusted resolver | The resolver is somewhere else, typically the local ISP's |
-| **Network links** | The interfaces `NWPathMonitor` reports as usable | Only wired Ethernet links are active | Wi-Fi or cellular is active, or the primary link isn't wired |
-| **Wi-Fi** | CoreWLAN: is the radio powered on? | Radio off, or no Wi-Fi hardware | Radio on: the Mac can join a network on its own or scan nearby access points |
-| **Location Services** | `CLLocationManager.locationServicesEnabled()` | Off | On: any app or website you allow can read your physical location |
-| **Time zone** | The system time zone (shown in the row), and the "Set time zone automatically" setting | Set manually and matches the expected time zone you set | Automatic time zone is on (it follows your physical location), or the zone doesn't match |
+| *VPN row* (above the leak check) | Does IPv4 traffic leave from one of my exit IPs? | Every 60 s, and after a network change or wake | 2 small HTTPS requests |
+| [Traffic route](#traffic-route) | Is every IPv4 and IPv6 route on this Mac pointed into the tunnel? | Every 10 s, when you open the menu, and after a network change or wake | None |
+| [DNS servers](#dns-servers) | Are the Mac's DNS servers reached through the tunnel? | Every 10 s, when you open the menu, and after a network change or wake | None |
+| [IPv6](#ipv6) | Does IPv6 traffic leave from one of my exit IPs? | Every 60 s, and after a network change or wake | Up to 2 small HTTPS requests |
+| [DNS resolver](#dns-resolver) | Where do my DNS lookups come out on the internet? | Every 60 s, and after a network change or wake | 1 DNS query |
+| [Network links](#network-links) | Is the Mac connected only by wire? | Every 10 s, when you open the menu, and after a network change or wake | None |
+| [Wi-Fi](#wi-fi) | Is the Wi-Fi radio off? | Every 10 s, when you open the menu, and after a network change or wake | None |
+| [Location Services](#location-services) | Can apps read my physical location? | Every 60 s, and after a network change or wake | None |
+| [Time zone](#time-zone) | Does the clock give away where I am? | At launch, hourly, and when you change the expected time zone | None |
 
-Checks that can't be decided (a lookup failed, or the expected value isn't set yet) show a grey dot and count as **unconfirmed**, not as failures. They don't change the menu bar icon.
+The first four answer *"does all my traffic go through the tunnel and out my exit IP?"*. The rest cover ways your location can get out even when the tunnel is perfect.
 
-**Cadence.** The network checks (IPv6, DNS, Location Services) run with every VPN check: every 60 s and after a network change or wake. Network links and Wi-Fi run every 10 s and whenever you open the menu. The time zone only changes when you travel, so it runs at launch, hourly, and when you change the expected time zone.
+**Two setups.** The checks fit two ways of running the VPN:
 
-**Notifications.** When a check newly fails, or the exit IP changes to one you haven't listed, the app posts a macOS notification. It asks for permission the first time.
+- **VPN on the router** (the Mac wired to a router that tunnels everything). The Mac can't see past the router, so Traffic route and DNS servers show grey. The exit IP, IPv6 and DNS resolver checks still prove the traffic comes out where it should.
+- **VPN on the Mac** (for example the WireGuard app on a laptop over Wi-Fi). Every check applies. Network links and Wi-Fi will be red, because the Mac is on Wi-Fi. That's expected when you are knowingly working this way, for example from a café while travelling, or as a fallback when the router setup isn't available.
 
-**Setting it up.** Choose **Leak Check Settings…** in the menu:
+#### Traffic route
 
-- **Trusted DNS resolvers:** if the router sends DNS through the tunnel to a public resolver (for example Cloudflare) instead of one on the VPN server, the resolver's IP won't be your exit IP. List it here (CIDR ranges are allowed). If DNS is answered on the VPN server itself, your exit IP is enough and this can stay empty.
-- **Expected time zone:** the VPN exit's time zone, for example `America/Chicago`. Set the Mac's time zone to the same value by hand in System Settings → General → Date & Time, with "Set time zone automatically" off.
+**What it catches:** a VPN that's connected but doesn't carry everything. Examples are split tunnelling, IPv6 left out of the tunnel, or a WireGuard `AllowedIPs` that covers only part of the internet.
 
-**What it can't check: the router's kill switch.** Testing it means taking the tunnel down, so do it by hand after any router change: stop WireGuard on the server (or block its port) and confirm the Mac loses internet access instead of falling back to the local connection. If the kill switch works, a tunnel failure shows up in the app as offline, never as *Not via VPN* with a local IP.
+**How:** the app asks the kernel which network interface it would use to reach several internet addresses: `1.1.1.1`, `8.8.8.8` and `208.67.222.222` for IPv4, and `2606:4700:4700::1111` and `2001:4860:4860::8888` for IPv6. It does this by connecting a UDP socket, which picks a route but sends nothing. The addresses sit in different halves of the address space, because full-tunnel clients usually install two half-routes (`0.0.0.0/1` and `128.0.0.0/1`) and a broken config can cover only one of them.
+
+- **Passes:** every address routes into a tunnel interface (`utun`, `ipsec`, `ppp`). The row shows the interface, for example `utun8`.
+- **Fails:** a tunnel is up, but some traffic routes around it. The row shows which, for example `IPv6 → en0`.
+- **Grey:** there's no tunnel on the Mac (VPN on the router, or the VPN is down), or there's no route to the internet at all.
+
+macOS keeps several `utun` interfaces for its own services. They only have link-local addresses, so they're not mistaken for a VPN.
+
+#### DNS servers
+
+**What it catches:** DNS queries sent to the local network, typically the café or hotel router, instead of through the tunnel. Even when your traffic is tunnelled, the local network then sees every site you look up.
+
+**How:** the app reads the system's default DNS servers (`State:/Network/Global/DNS` in the System Configuration store) and checks which interface each one is reached over, the same way as Traffic route.
+
+- **Passes:** every server is reached through the tunnel, for example `10.66.0.1`.
+- **Fails:** a server is reached outside the tunnel, for example `192.168.8.1 via en0`. Set the DNS server in the VPN config (`DNS =` in WireGuard).
+- **Grey:** no tunnel on the Mac, or DNS goes only to a local proxy (`127.0.0.1`). In that case, the DNS resolver check shows where the proxy forwards to.
+
+This check looks at where queries are *sent*. The DNS resolver check below looks at where they *come out*. Together they catch a leak at either end.
+
+#### IPv6
+
+**What it catches:** IPv6 traffic that reaches the internet directly. This is the most common VPN leak: the tunnel carries IPv4, but the local network also hands out IPv6, and apps prefer it.
+
+**How:** requests to IPv6-only lookup services (`api6.ipify.org`, falling back to `ipv6.icanhazip.com`). These hosts have no IPv4 address, so any answer proves IPv6 reaches the internet, and tells you from which address.
+
+- **Passes:** the IPv6 address is one of your expected exit IPs, or there's no IPv6 connectivity at all.
+- **Fails:** IPv6 reaches the internet from an address that isn't one of your exits.
+- **Grey:** the Mac has a global IPv6 address, but both lookups failed.
+
+#### DNS resolver
+
+**What it catches:** DNS lookups that come out on the internet somewhere other than your VPN, typically at the local ISP's resolver.
+
+**How:** the app looks up `whoami.akamai.net` through the system resolver, the same way every app does. Akamai's servers answer with the public IP of the resolver that asked them, which is where your lookups really come out.
+
+- **Passes:** that resolver is one of your VPN exit IPs or a [trusted resolver](#setting-it-up).
+- **Fails:** it's somewhere else.
+- **Grey:** the lookup failed, or no exit IPs are set yet.
+
+#### Network links
+
+**What it catches:** a second way out. With the VPN on the router, any Wi-Fi or cellular link lets traffic leave without going through the router's tunnel.
+
+**How:** the interfaces `NWPathMonitor` reports as usable.
+
+- **Passes:** only wired Ethernet links are active.
+- **Fails:** Wi-Fi or cellular is active, or the primary link isn't wired. This is expected when you run the VPN on the Mac over Wi-Fi.
+
+#### Wi-Fi
+
+**What it catches:** a Wi-Fi radio that's on. Even unconnected, it can join a known network on its own, and nearby access points it scans can reveal your location.
+
+**How:** CoreWLAN reports whether the radio is powered on.
+
+- **Passes:** the radio is off, or the Mac has no Wi-Fi hardware.
+- **Fails:** the radio is on. This is expected when you run the VPN on the Mac over Wi-Fi.
+
+#### Location Services
+
+**What it catches:** apps and websites you've allowed reading your physical location directly, whatever your IP says.
+
+**How:** `CLLocationManager.locationServicesEnabled()`.
+
+- **Passes:** Location Services are off.
+- **Fails:** they're on.
+
+#### Time zone
+
+**What it catches:** a clock that gives away where you are. Websites can read your time zone, and a time zone that doesn't match your exit IP's location stands out.
+
+**How:** reads the system time zone (shown in the row) and the "Set time zone automatically" setting.
+
+- **Passes:** the time zone is set by hand and matches your expected time zone.
+- **Fails:** automatic time zone is on (it follows your physical location), or the time zone doesn't match.
+- **Grey:** no expected time zone is set.
+
+It runs hourly rather than every minute because it only changes when you travel.
+
+#### Cost
+
+The checks are cheap. The four local checks (Traffic route, DNS servers, Network links, Wi-Fi) are a handful of system calls every 10 seconds and send no traffic. The network checks add a few small HTTPS requests and one DNS query a minute, a few kilobytes in all; see [Privacy and network usage](#privacy-and-network-usage). Nearly all of the app's network use is the speed test, not the leak check.
+
+#### Notifications
+
+When a check newly fails, or the exit IP changes to one you haven't listed, the app posts a macOS notification. It asks for permission the first time. A check that stays failed doesn't notify again.
+
+#### Setting it up
+
+Choose **Leak Check Settings…** in the menu:
+
+- **Trusted DNS resolvers:** if DNS goes through the tunnel to a public resolver (for example Cloudflare) instead of one on the VPN server, that resolver's IP won't be your exit IP. List it here (CIDR ranges are allowed). If DNS is answered on the VPN server itself, your exit IP is enough and this can stay empty.
+- **Expected time zone:** the VPN exit's time zone, for example `America/New_York`. Set the Mac's time zone to the same value by hand in System Settings → General → Date & Time, with "Set time zone automatically" off.
+
+#### What it can't check: the kill switch
+
+The leak check can't test what happens when the tunnel drops, because that means taking the tunnel down. Test it by hand after any change to the VPN setup: stop WireGuard on the server (or block its port) and confirm the Mac loses internet access instead of falling back to the local connection. With the VPN on the router, that's the router's kill switch. With the WireGuard app on the Mac, it's the tunnel's "Block untunneled traffic (kill-switch)" option. If the kill switch works, a dropped tunnel shows in the app as offline, never as *Not via VPN* with a local IP.
 
 ---
 

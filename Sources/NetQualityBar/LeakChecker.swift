@@ -2,6 +2,7 @@ import CoreLocation
 import CoreWLAN
 import Foundation
 import Network
+import SystemConfiguration
 import NetQualityCore
 
 /// Gathers the inputs for each leak check and applies `LeakRules`.
@@ -36,11 +37,23 @@ enum LeakChecker {
 
     /// The cheap checks that need no network: run every 10 s and whenever the menu opens.
     static func local(links: [LinkInfo]) -> LeakReport {
-        LeakReport(outcomes: [
+        let tunnels = tunnelInterfaces()
+        return LeakReport(outcomes: [
+            .route: LeakRules.route(v4: routeProbesV4.compactMap(routeInterface),
+                                    v6: routeProbesV6.compactMap(routeInterface),
+                                    tunnels: tunnels),
+            .dnsServers: LeakRules.dnsServers(dnsServers().map { RoutedServer(ip: $0, interface: routeInterface($0)) },
+                                              tunnels: tunnels),
             .interfaces: LeakRules.interfaces(links),
             .wifi: LeakRules.wifi(powerOn: wifiPowerOn()),
         ])
     }
+
+    /// Internet destinations whose route is looked up (no packets are sent). They sit in different
+    /// parts of the address space, because full-tunnel clients often install 0/1 + 128/1 (or ::/1 +
+    /// 8000::/1) routes, and a partial AllowedIPs would cover only some of them.
+    static let routeProbesV4 = ["1.1.1.1", "8.8.8.8", "208.67.222.222"]
+    static let routeProbesV6 = ["2606:4700:4700::1111", "2001:4860:4860::8888"]
 
     /// The time zone only changes when you travel, so it is checked hourly rather than with the rest.
     static func timeZone(_ s: Settings) -> LeakOutcome {
@@ -134,6 +147,113 @@ enum LeakChecker {
             }
         }
         return ips
+    }
+
+    /// The interface the kernel would send traffic to `ip` over, or nil if there's no route.
+    /// Connecting a UDP socket only picks a route and a source address; it sends nothing.
+    static func routeInterface(_ ip: String) -> String? {
+        // A local DNS proxy (127.0.0.1, ::1) never leaves the Mac.
+        if let b = IPMatcher.bytes(ip), b.count == 4 ? b[0] == 127 : b == [UInt8](repeating: 0, count: 15) + [1] {
+            return "lo0"
+        }
+        var storage = sockaddr_storage()
+        let family: Int32
+        let len: socklen_t
+        if let b = IPMatcher.bytes(ip), b.count == 4 {
+            family = AF_INET
+            len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            withUnsafeMutableBytes(of: &storage) { raw in
+                raw.withMemoryRebound(to: sockaddr_in.self) { p in
+                    p[0].sin_len = UInt8(len)
+                    p[0].sin_family = sa_family_t(AF_INET)
+                    p[0].sin_port = in_port_t(53).bigEndian
+                    withUnsafeMutableBytes(of: &p[0].sin_addr) { $0.copyBytes(from: b) }
+                }
+            }
+        } else if let b = IPMatcher.bytes(ip), b.count == 16 {
+            family = AF_INET6
+            len = socklen_t(MemoryLayout<sockaddr_in6>.size)
+            withUnsafeMutableBytes(of: &storage) { raw in
+                raw.withMemoryRebound(to: sockaddr_in6.self) { p in
+                    p[0].sin6_len = UInt8(len)
+                    p[0].sin6_family = sa_family_t(AF_INET6)
+                    p[0].sin6_port = in_port_t(53).bigEndian
+                    withUnsafeMutableBytes(of: &p[0].sin6_addr) { $0.copyBytes(from: b) }
+                }
+            }
+        } else {
+            return nil
+        }
+        let fd = socket(family, SOCK_DGRAM, IPPROTO_UDP)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        let connected = withUnsafePointer(to: &storage) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, len) }
+        }
+        guard connected == 0 else { return nil }
+        var local = sockaddr_storage()
+        var localLen = socklen_t(MemoryLayout<sockaddr_storage>.size)
+        let named = withUnsafeMutablePointer(to: &local) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &localLen) }
+        }
+        guard named == 0, let source = addressBytes(of: &local) else { return nil }
+        return interfaceAddresses().first { $0.bytes == source }?.name
+    }
+
+    /// Tunnel interfaces holding a routable address. macOS keeps several utun interfaces with only
+    /// a link-local IPv6 address for its own services; those don't count.
+    static func tunnelInterfaces() -> [String] {
+        var names: [String] = []
+        for a in interfaceAddresses() where LeakRules.isTunnelInterface(a.name) && !names.contains(a.name) {
+            let linkLocal = a.bytes.count == 16 ? (a.bytes[0] == 0xFE && a.bytes[1] & 0xC0 == 0x80)
+                                                : (a.bytes[0] == 169 && a.bytes[1] == 254)
+            if !linkLocal { names.append(a.name) }
+        }
+        return names
+    }
+
+    /// The DNS servers the system resolver uses by default (not per-interface scoped ones).
+    static func dnsServers() -> [String] {
+        guard let dict = SCDynamicStoreCopyValue(nil, "State:/Network/Global/DNS" as CFString) as? [String: Any],
+              let servers = dict["ServerAddresses"] as? [String] else { return [] }
+        // Strip a scope suffix such as "fe80::1%en0".
+        return servers.map { String($0.split(separator: "%").first ?? Substring($0)) }
+    }
+
+    private struct InterfaceAddress { var name: String; var bytes: [UInt8] }
+
+    private static func interfaceAddresses() -> [InterfaceAddress] {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0, let first = head else { return [] }
+        defer { freeifaddrs(head) }
+        var out: [InterfaceAddress] = []
+        for p in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            guard let sa = p.pointee.ifa_addr, p.pointee.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
+            var copy = sockaddr_storage()
+            withUnsafeMutableBytes(of: &copy) { dst in
+                dst.copyMemory(from: UnsafeRawBufferPointer(start: sa, count: min(Int(sa.pointee.sa_len), dst.count)))
+            }
+            if let b = addressBytes(of: &copy) {
+                out.append(InterfaceAddress(name: String(cString: p.pointee.ifa_name), bytes: b))
+            }
+        }
+        return out
+    }
+
+    /// The raw address of an IPv4 or IPv6 socket address.
+    private static func addressBytes(of s: inout sockaddr_storage) -> [UInt8]? {
+        switch Int32(s.ss_family) {
+        case AF_INET:
+            return withUnsafeBytes(of: &s) { raw in
+                withUnsafeBytes(of: raw.load(as: sockaddr_in.self).sin_addr) { Array($0) }
+            }
+        case AF_INET6:
+            return withUnsafeBytes(of: &s) { raw in
+                withUnsafeBytes(of: raw.load(as: sockaddr_in6.self).sin6_addr) { Array($0) }
+            }
+        default:
+            return nil
+        }
     }
 
     static func wifiPowerOn() -> Bool? {

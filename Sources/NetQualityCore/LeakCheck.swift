@@ -1,12 +1,15 @@
 import Foundation
 
 /// The leak checks that run alongside VPN verification. The IPv4 exit check is the VPN row itself;
-/// these cover the ways traffic or location can escape even when IPv4 exits through the tunnel.
+/// traffic route and DNS servers check that this Mac sends everything into its tunnel, and the rest
+/// cover the ways traffic or location can escape even when IPv4 exits through the tunnel.
 public enum LeakCheckKind: String, CaseIterable, Sendable {
-    case ipv6, dns, interfaces, wifi, locationServices, timeZone
+    case route, dnsServers, ipv6, dns, interfaces, wifi, locationServices, timeZone
 
     public var title: String {
         switch self {
+        case .route: return "Traffic route"
+        case .dnsServers: return "DNS servers"
         case .ipv6: return "IPv6"
         case .dns: return "DNS resolver"
         case .interfaces: return "Network links"
@@ -44,8 +47,82 @@ public struct LinkInfo: Equatable, Sendable {
     public init(name: String, type: LinkType) { self.name = name; self.type = type }
 }
 
+/// A DNS server and the interface the kernel would send queries to it over (nil: no route).
+public struct RoutedServer: Equatable, Sendable {
+    public var ip: String
+    public var interface: String?
+    public init(ip: String, interface: String?) { self.ip = ip; self.interface = interface }
+}
+
 /// Pure decision rules for each leak check. Gathering the inputs lives in the app target.
 public enum LeakRules {
+    /// Interfaces VPN clients create: WireGuard and most others use utun, IKEv2/IPsec ipsec, L2TP/PPTP ppp.
+    public static func isTunnelInterface(_ name: String) -> Bool {
+        ["utun", "ipsec", "ppp", "tun", "wg"].contains { name.hasPrefix($0) }
+    }
+
+    /// Checks that traffic to the internet is routed into the VPN tunnel, per address family.
+    /// - Parameters:
+    ///   - v4, v6: the interfaces the kernel picks for a few internet destinations of that family
+    ///     (several, so a tunnel that only covers part of the address space is caught); empty when
+    ///     that family has no route at all.
+    ///   - tunnels: tunnel interfaces on this Mac that hold a routable address.
+    public static func route(v4: [String], v6: [String], tunnels: [String]) -> LeakOutcome {
+        let v4 = unique(v4), v6 = unique(v6)
+        guard !v4.isEmpty || !v6.isEmpty else {
+            return .unknown(value: "no route", detail: "No route to the internet")
+        }
+        let all = unique(v4 + v6)
+        guard !tunnels.isEmpty else {
+            return .unknown(value: all.joined(separator: ", ") + " (no tunnel)",
+                            detail: "No VPN tunnel on this Mac: traffic leaves over \(all.joined(separator: ", ")), so it's only protected if the router tunnels it")
+        }
+        let bypassV4 = v4.filter { !isTunnelInterface($0) }
+        let bypassV6 = v6.filter { !isTunnelInterface($0) }
+        if bypassV4.isEmpty && bypassV6.isEmpty {
+            let detail = v6.isEmpty
+                ? "IPv4 traffic is routed into the VPN tunnel; there's no IPv6 route"
+                : v4.isEmpty ? "IPv6 traffic is routed into the VPN tunnel; there's no IPv4 route"
+                : "IPv4 and IPv6 traffic is routed into the VPN tunnel"
+            return .pass(value: all.joined(separator: ", "), detail: detail)
+        }
+        var parts: [String] = []
+        if !bypassV4.isEmpty { parts.append("IPv4 → " + bypassV4.joined(separator: ", ")) }
+        if !bypassV6.isEmpty { parts.append("IPv6 → " + bypassV6.joined(separator: ", ")) }
+        let families = [bypassV4.isEmpty ? nil : "IPv4", bypassV6.isEmpty ? nil : "IPv6"].compactMap { $0 }
+        return .fail(value: parts.joined(separator: ", "),
+                     detail: "\(families.joined(separator: " and ")) traffic bypasses the VPN tunnel (\(tunnels.joined(separator: ", "))). Route all traffic through the tunnel (AllowedIPs = 0.0.0.0/0, ::/0) and turn off split tunnelling.")
+    }
+
+    /// Checks that the system's DNS servers are reached through the VPN tunnel. The "DNS resolver"
+    /// check then shows where those queries finally come out.
+    public static func dnsServers(_ servers: [RoutedServer], tunnels: [String]) -> LeakOutcome {
+        guard !servers.isEmpty else {
+            return .unknown(value: "none", detail: "No DNS servers configured")
+        }
+        let shown = servers.map(\.ip).joined(separator: ", ")
+        guard !tunnels.isEmpty else {
+            return .unknown(value: shown, detail: "No VPN tunnel on this Mac: DNS is only protected if the router tunnels it")
+        }
+        let bypass = servers.filter { s in
+            guard let i = s.interface else { return true }
+            return !isTunnelInterface(i) && !i.hasPrefix("lo")
+        }
+        if !bypass.isEmpty {
+            return .fail(value: bypass.map { "\($0.ip) via \($0.interface ?? "no route")" }.joined(separator: ", "),
+                         detail: "DNS queries go to a server outside the VPN tunnel, so the local network sees which sites you look up. Set the tunnel's DNS server in the VPN config.")
+        }
+        if servers.allSatisfy({ $0.interface?.hasPrefix("lo") == true }) {
+            return .unknown(value: shown, detail: "DNS goes to a local proxy; the DNS resolver row shows where it forwards queries")
+        }
+        return .pass(value: shown, detail: "DNS servers are reached through the VPN tunnel")
+    }
+
+    private static func unique(_ names: [String]) -> [String] {
+        var seen = Set<String>()
+        return names.filter { seen.insert($0).inserted }
+    }
+
     /// - Parameters:
     ///   - observed: the IPv6 address an IPv6-only lookup service saw, or nil if every lookup failed.
     ///   - hasGlobalIPv6: whether any local interface holds a global (2000::/3) IPv6 address.

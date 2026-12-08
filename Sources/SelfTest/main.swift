@@ -202,6 +202,42 @@ tests.append(("leakDNS", {
     if case .unknown = LeakRules.dns(resolvers: ["1.1.1.1"], expectedExits: [], trustedResolvers: []) {} else { expect(false) }
 }))
 
+tests.append(("leakRoute", {
+    let t = ["utun8"]
+    expect(LeakRules.isTunnelInterface("utun8") && LeakRules.isTunnelInterface("ipsec0") && LeakRules.isTunnelInterface("ppp0"))
+    expect(!LeakRules.isTunnelInterface("en0") && !LeakRules.isTunnelInterface("bridge100"))
+    let full = LeakRules.route(v4: ["utun8", "utun8", "utun8"], v6: ["utun8", "utun8"], tunnels: t)
+    expect(full.isPass)
+    expect(full.value == "utun8")
+    expect(LeakRules.route(v4: ["utun8"], v6: [], tunnels: t).isPass)        // no IPv6 route at all
+    // Split tunnel: IPv6 leaves over Wi-Fi.
+    let v6Leak = LeakRules.route(v4: ["utun8"], v6: ["en0"], tunnels: t)
+    expect(v6Leak.isFail)
+    expect(v6Leak.value == "IPv6 → en0")
+    // Partial AllowedIPs: only some IPv4 destinations go into the tunnel.
+    let partial = LeakRules.route(v4: ["utun8", "en0", "utun8"], v6: [], tunnels: t)
+    expect(partial.isFail)
+    expect(partial.value == "IPv4 → en0")
+    // No tunnel on the Mac (VPN on the router, or down): can't judge from here.
+    if case .unknown = LeakRules.route(v4: ["en0"], v6: [], tunnels: []) {} else { expect(false) }
+    if case .unknown = LeakRules.route(v4: [], v6: [], tunnels: t) {} else { expect(false) }
+}))
+
+tests.append(("leakDNSServers", {
+    let t = ["utun8"]
+    let tunnel = RoutedServer(ip: "10.66.0.1", interface: "utun8")
+    expect(LeakRules.dnsServers([tunnel], tunnels: t).isPass)
+    let local = LeakRules.dnsServers([tunnel, RoutedServer(ip: "192.168.8.1", interface: "en0")], tunnels: t)
+    expect(local.isFail)
+    expect(local.value == "192.168.8.1 via en0")
+    expect(LeakRules.dnsServers([RoutedServer(ip: "10.9.9.9", interface: nil)], tunnels: t).isFail)
+    // A local proxy alone can't be judged here; alongside tunnel servers it's fine.
+    if case .unknown = LeakRules.dnsServers([RoutedServer(ip: "127.0.0.1", interface: "lo0")], tunnels: t) {} else { expect(false) }
+    expect(LeakRules.dnsServers([tunnel, RoutedServer(ip: "127.0.0.1", interface: "lo0")], tunnels: t).isPass)
+    if case .unknown = LeakRules.dnsServers([], tunnels: t) {} else { expect(false) }
+    if case .unknown = LeakRules.dnsServers([RoutedServer(ip: "192.168.8.1", interface: "en0")], tunnels: []) {} else { expect(false) }
+}))
+
 tests.append(("leakInterfaces", {
     let eth = LinkInfo(name: "en5", type: .wired)
     expect(LeakRules.interfaces([eth, eth]).isPass)
