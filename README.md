@@ -1,6 +1,6 @@
 # VPN Network Quality Monitor for macOS
 
-**A native macOS menu bar app that answers two questions at a glance: *"Is my traffic actually going through my VPN?"* and *"Is my connection good enough for a video call right now?"***
+**A native macOS menu bar app that answers two questions at a glance: *"Is my traffic actually going through my VPN?"* and *"Is my connection good enough right now?"***
 
 The app (built as **NetQualityBar**) sits in the macOS menu bar as a single shield icon: the letter inside is the network quality grade, and the shield itself shows the VPN status (solid when verified, faded when not, with a badge when a leak check fails). Click it and a small dropdown shows the numeric 0–100 **Network Quality Score**, the five measurements behind it, which metric is holding the grade back, and the public IP your traffic is leaving from.
 
@@ -44,7 +44,7 @@ The app (built as **NetQualityBar**) sits in the macOS menu bar as a single shie
 
 ## Why I built this
 
-I travel often to visit friends and family, and I use a VPN to stay secure on whatever network I end up on: a relative's home Wi-Fi, a hotel, a café, an airport lounge. My job revolves around video calls, so two things matter to me all day:
+I travel often to visit friends and family, and I use a VPN to stay secure on whatever network I end up on: a relative's home Wi-Fi, a hotel, a café, an airport lounge. I care a lot about being able to do the work that I need to do, so two things matter to me all day:
 
 1. **Is the VPN actually working?** A VPN client showing "Connected" doesn't prove that my traffic is leaving through the tunnel. Configurations drift, tunnels drop quietly, and split tunnelling or a network change can send traffic out the local connection without any obvious sign.
 2. **Is my connection good enough for a video call *through that tunnel*?** A VPN adds a hop, latency and another point where packets can be lost. A network that looks fine without the VPN can be poor with it. Before a call I wanted to know if it was likely to go smoothly, or if I should move closer to the router, switch networks or tether to my phone.
