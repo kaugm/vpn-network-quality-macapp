@@ -20,7 +20,10 @@ struct ScoreHeaderView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            if let score = monitor.displayedScore {
+            if monitor.paused {
+                Text("Network Quality  ").font(.system(size: 13, weight: .bold))
+                    + Text("Paused").font(.system(size: 13, weight: .semibold))
+            } else if let score = monitor.displayedScore {
                 let grade = Grade(score: score)
                 HStack(alignment: .firstTextBaseline) {
                     Text("Network Quality  ").font(.system(size: 13, weight: .bold))
@@ -44,6 +47,7 @@ struct ScoreHeaderView: View {
     }
 
     private var scoreNote: String? {
+        if monitor.paused { return "Checks paused · showing results from before" }
         if let cap = monitor.result.capReason, monitor.displayedScore == monitor.result.score { return cap }
         if monitor.displayedScore != nil, monitor.result.provisional { return "Provisional · speed not measured yet" }
         if monitor.speedTestRunning { return "Speed test running · its pings aren’t scored" }

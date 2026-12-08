@@ -2,7 +2,8 @@ import AppKit
 import NetQualityCore
 
 /// Draws the menu bar shield described by `MenuBarShield`: the grade letter inside, a faded outline
-/// when traffic isn't verified as going through the VPN, and a `!` badge for a failed leak check.
+/// when traffic isn't verified as going through the VPN, a `!` badge for a failed leak check, and a
+/// pause symbol in place of the letter while checks are paused.
 /// The result is a template image, so macOS colours it to match the menu bar.
 enum ShieldImage {
     /// The shapes below are laid out in a 20 × 18 box (an 18-unit shield plus room for the badge to
@@ -62,13 +63,21 @@ enum ShieldImage {
         NSColor.black.withAlphaComponent(shield.outlineOpacity).setStroke()
         outline().stroke()
 
-        // About 10 points once scaled: the letter grows less than the shield, which gives it room.
-        let font = NSFont.systemFont(ofSize: 8.7, weight: .bold)
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
-        let text = shield.letter as NSString
-        let width = text.size(withAttributes: attrs).width
-        // Baseline at y = 12.2, which centres a capital in the shield.
-        text.draw(at: NSPoint(x: 9 - width / 2, y: 12.2 - font.ascender), withAttributes: attrs)
+        if shield.pauseSymbol {
+            // Two bars, as tall as a capital letter and sitting where one would.
+            NSColor.black.setFill()
+            for x in [6.6, 9.8] as [CGFloat] {
+                NSBezierPath(roundedRect: NSRect(x: x, y: 6.0, width: 1.6, height: 6.2), xRadius: 0.5, yRadius: 0.5).fill()
+            }
+        } else {
+            // About 10 points once scaled: the letter grows less than the shield, which gives it room.
+            let font = NSFont.systemFont(ofSize: 8.7, weight: .bold)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
+            let text = shield.letter as NSString
+            let width = text.size(withAttributes: attrs).width
+            // Baseline at y = 12.2, which centres a capital in the shield.
+            text.draw(at: NSPoint(x: 9 - width / 2, y: 12.2 - font.ascender), withAttributes: attrs)
+        }
         NSGraphicsContext.restoreGraphicsState()
 
         if shield.leakBadge {
@@ -91,7 +100,7 @@ enum ShieldImage {
     /// rendered at 3× and written as a PNG.
     static func writeSheet(to url: URL) throws {
         let grades: [(String, Grade?)] = [("A", .a), ("B", .b), ("C", .c), ("D", .d), ("F", .f), ("No grade", nil)]
-        let rows: [(String, ShieldIcon)] = [("Protected", .protected), ("Leak detected", .leak), ("Not protected", .unprotected)]
+        let rows: [(String, ShieldIcon)] = [("Protected", .protected), ("Leak detected", .leak), ("Not protected", .unprotected), ("Paused", .paused)]
         let bars: [(NSColor, NSColor)] = [
             (NSColor(srgbRed: 0.925, green: 0.925, blue: 0.933, alpha: 1), .black),
             (NSColor(srgbRed: 0.165, green: 0.165, blue: 0.176, alpha: 1), .white),

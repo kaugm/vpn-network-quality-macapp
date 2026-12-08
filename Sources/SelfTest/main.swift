@@ -285,7 +285,12 @@ tests.append(("menuBarShield", {
     let leak = MenuBarShield(icon: .leak, grade: .a)
     expect(leak.outlineOpacity == 1 && leak.leakBadge)
     let off = MenuBarShield(icon: .unprotected, grade: .a)
-    expect(off.outlineOpacity < 1 && !off.leakBadge)
+    expect(off.outlineOpacity < 1 && !off.leakBadge && !off.pauseSymbol)
+
+    // Paused: pause symbol instead of a (stale) letter, faded outline, no badge.
+    let paused = MenuBarShield(icon: .paused, grade: .a)
+    expect(paused.pauseSymbol && paused.letter.isEmpty && paused.outlineOpacity < 1 && !paused.leakBadge)
+    expect(!ok.pauseSymbol && !leak.pauseSymbol)
 }))
 
 tests.append(("leakReportSummary", {

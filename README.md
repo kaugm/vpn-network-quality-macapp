@@ -63,7 +63,7 @@ So I built a small menu bar app that answers both questions continuously and at 
 
 ### Menu bar
 
-<img src="docs/images/menu-bar-icons.png" alt="The menu bar icon in every state on light and dark menu bars. Rows: protected (solid shield with the grade letter inside), leak detected (the same with a round exclamation-mark badge on the top-right corner), not protected (faded shield outline, letter still solid). Columns A, B, C, D, F and no grade (a dash)." width="100%">
+<img src="docs/images/menu-bar-icons.png" alt="The menu bar icon in every state on light and dark menu bars. Rows: protected (solid shield with the grade letter inside), leak detected (the same with a round exclamation-mark badge on the top-right corner), not protected (faded shield outline, letter still solid), paused (faded shield outline with a pause symbol instead of the letter). Columns A, B, C, D, F and no grade (a dash)." width="100%">
 
 *Every icon state at 2× on light and dark menu bars, rendered by the app's own `--icon-sheet` mode (see [Debugging aids](#debugging-aids)).*
 
@@ -75,8 +75,11 @@ The menu bar item is one monochrome shield, drawn as a template image so it fits
 | **Solid outline** | **VPN verified:** your public IP matches one of your expected VPN exit IPs |
 | **Round `!` badge** on the top-right corner | **VPN verified, leak detected:** your traffic leaves through the VPN, but at least one [leak check](#leak-check) failed. Which one is listed in the dropdown. |
 | **Faded outline** | **Not via VPN** (public IP doesn't match), **VPN down**, or **VPN unverified** (no exit IPs configured, or the IP lookup failed or was inconclusive). This outranks the leak checks, so there's no badge. The letter stays solid, because the network grade is still measured. |
+| **Pause symbol** (two bars) in a faded outline | **Checks paused** from the dropdown. Nothing is being measured, so no grade or VPN verdict is shown. |
 
 While a public IP lookup is in progress (after a network change or wake), the icon keeps its last state; at launch the outline starts faded until the first lookup verifies the exit.
+
+**Pausing checks.** Choose **Pause Checks** in the dropdown to stop everything for a while: pings, IP lookups, leak checks and speed tests (one already running finishes). The dropdown keeps the last results, marked as from before the pause. **Resume Checks** starts measuring afresh, as after a network change. Pausing isn't saved: the app always starts with checks running.
 
 Hovering over the icon shows a tooltip with the VPN state and the exact grade and score, e.g. `VPN verified · Network quality A− (91/100)`.
 

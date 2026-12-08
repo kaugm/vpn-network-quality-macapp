@@ -81,6 +81,9 @@ final class Monitor: ObservableObject {
     @Published private(set) var online = true
     /// A scheduled speed test is due but waiting because a call seems to be in progress.
     @Published private(set) var speedTestDeferred = false
+    /// Checks paused from the menu: no pings, lookups, leak checks or speed tests run, and the
+    /// dropdown keeps the last results. Not saved: the app always starts with checks running.
+    @Published private(set) var paused = false
     private var micLastActive: Date?
 
     private let ping: PingMonitor
@@ -131,13 +134,36 @@ final class Monitor: ObservableObject {
 
         let ws = NSWorkspace.shared.notificationCenter
         ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.networkReset() }
+            Task { @MainActor in if self?.paused == false { self?.networkReset() } }
         }
+    }
+
+    // MARK: Pause
+
+    /// Stops every check until `resume()`. The last results stay on screen.
+    func pause() {
+        guard !paused else { return }
+        paused = true
+        ping.stop()
+        vpnTask?.cancel()
+        leakTask?.cancel()
+        leakCheckRunning = false
+        speedTestDeferred = false
+        // A speed test already running is left to finish; nothing new is scheduled while paused.
+    }
+
+    /// Starts checking again from scratch: results from before the pause no longer describe the
+    /// connection (the Mac may have moved networks or the VPN may have changed meanwhile).
+    func resume() {
+        guard paused else { return }
+        paused = false
+        networkReset()
+        refreshTimeZoneCheck()
     }
 
     private func addTimer(_ interval: TimeInterval, _ body: @escaping (Monitor) -> Void) {
         let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
-            Task { @MainActor in if let self { body(self) } }
+            Task { @MainActor in if let self, !self.paused { body(self) } }
         }
         t.tolerance = interval * 0.1
         RunLoop.main.add(t, forMode: .common)   // keep ticking while the menu is open
@@ -151,7 +177,8 @@ final class Monitor: ObservableObject {
         guard signature != lastPathSignature else { return }
         let first = lastPathSignature == nil
         lastPathSignature = signature
-        if !first { networkReset() }
+        // While paused, resuming resets anyway.
+        if !first && !paused { networkReset() }
     }
 
     /// Network path changed (Wi-Fi switch, VPN up/down, wake): old measurements no longer apply.
@@ -215,6 +242,7 @@ final class Monitor: ObservableObject {
     // MARK: VPN
 
     func checkVPN() {
+        guard !paused else { return }
         vpnTask?.cancel()
         let expected = expectedExitIPs
         vpnTask = Task { [weak self] in
@@ -245,6 +273,7 @@ final class Monitor: ObservableObject {
     // MARK: Leak checks
 
     func runLeakChecks() {
+        guard !paused else { return }
         leakTask?.cancel()
         let settings = leakSettings
         let links = links
@@ -261,6 +290,7 @@ final class Monitor: ObservableObject {
 
     /// Re-evaluates the checks that need no network, keeping the latest network results.
     func refreshLocalLeakChecks() {
+        guard !paused else { return }
         var report = leakReport
         for (kind, outcome) in LeakChecker.local(links: links).outcomes {
             report.outcomes[kind] = outcome
@@ -270,6 +300,7 @@ final class Monitor: ObservableObject {
 
     /// Re-evaluates the time zone check: at launch, hourly, and when the expected zone changes.
     func refreshTimeZoneCheck() {
+        guard !paused else { return }
         var report = leakReport
         report.outcomes[.timeZone] = LeakChecker.timeZone(leakSettings)
         apply(report)
@@ -316,7 +347,7 @@ final class Monitor: ObservableObject {
     }
 
     func runSpeedTest() {
-        guard !speedTestRunning else { return }
+        guard !speedTestRunning, !paused else { return }
         guard online else { scheduleSpeedTest(after: 60); return }
         speedTestRunning = true
         speedTestDeferred = false

@@ -241,6 +241,8 @@ public enum ShieldIcon: String, Sendable {
     case leak = "exclamationmark.shield"
     /// Not via the VPN, VPN down, or the exit couldn't be verified.
     case unprotected = "shield.slash"
+    /// Checks paused from the menu: no grade or VPN verdict is current.
+    case paused = "pause"
 
     /// - Parameters:
     ///   - vpnVerified: true if the public IP is an expected exit, false if not (or unverifiable),

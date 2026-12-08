@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var useCurrentIPItem: NSMenuItem!
     private var speedTestItem: NSMenuItem!
     private var loginItem: NSMenuItem!
+    private var pauseItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = Self.editMenuBar()
@@ -72,15 +73,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .checking: return nil
             }
         }()
-        let icon = ShieldIcon.state(vpnVerified: verified, leakFailure: !leaks.isEmpty, previous: shieldIcon)
-        shieldIcon = icon
-        let title = icon == .leak ? "Leak: " + leaks.map(\.title).joined(separator: ", ") : vpn.title
         let grade = monitor.displayedScore.map(Grade.init(score:))
-        let gradeText = monitor.displayedScore.map { "Network quality \(Grade(score: $0).rawValue) (\($0)/100)" } ?? "Network quality unavailable"
-        button.image = ShieldImage.make(icon: icon, grade: grade, accessibilityDescription: "\(title), \(gradeText)")
+        if monitor.paused {
+            // Keep `shieldIcon` as it was, so resuming doesn't flash a faded outline mid-lookup.
+            button.image = ShieldImage.make(icon: .paused, grade: nil, accessibilityDescription: "Network checks paused")
+            button.toolTip = "Checks paused"
+        } else {
+            let icon = ShieldIcon.state(vpnVerified: verified, leakFailure: !leaks.isEmpty, previous: shieldIcon)
+            shieldIcon = icon
+            let title = icon == .leak ? "Leak: " + leaks.map(\.title).joined(separator: ", ") : vpn.title
+            let gradeText = monitor.displayedScore.map { "Network quality \(Grade(score: $0).rawValue) (\($0)/100)" } ?? "Network quality unavailable"
+            button.image = ShieldImage.make(icon: icon, grade: grade, accessibilityDescription: "\(title), \(gradeText)")
+            button.toolTip = "\(title) · \(gradeText)"
+        }
         button.contentTintColor = nil
         button.title = ""
-        button.toolTip = "\(title) · \(gradeText)"
 
         if statusItem.menu?.highlightedItem == nil { resizeDropdownViews() }
     }
@@ -132,6 +139,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(leakSettings)
 
         menu.addItem(.separator())
+        pauseItem = NSMenuItem(title: "Pause Checks", action: #selector(togglePause), keyEquivalent: "")
+        pauseItem.target = self
+        menu.addItem(pauseItem)
+
         loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLogin), keyEquivalent: "")
         loginItem.target = self
         menu.addItem(loginItem)
@@ -164,7 +175,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         monitor.refreshLocalLeakChecks()
         resizeDropdownViews()
-        speedTestItem.isEnabled = !monitor.speedTestRunning
+        speedTestItem.isEnabled = !monitor.speedTestRunning && !monitor.paused
+        pauseItem.title = monitor.paused ? "Resume Checks" : "Pause Checks"
         speedTestItem.title = monitor.speedTestRunning ? "Speed Test Running…" : "Run Speed Test"
         if let ip = monitor.currentPublicIP, !IPMatcher.matches(ip: ip, entries: monitor.expectedExitIPs) {
             useCurrentIPItem.isHidden = false
@@ -180,6 +192,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func runSpeedTest() { monitor.runSpeedTest() }
+
+    @objc private func togglePause() {
+        if monitor.paused { monitor.resume() } else { monitor.pause() }
+    }
 
     @objc private func quitApp() { NSApp.terminate(nil) }
 
