@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var loginItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.mainMenu = Self.editMenuBar()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.imagePosition = .imageOnly
         statusItem.menu = buildMenu()
@@ -33,6 +34,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         refreshStatusItem()
         monitor.start()
+    }
+
+    /// A menu bar app has no main menu, and without an Edit menu macOS doesn't deliver
+    /// Cut/Copy/Paste/Select All shortcuts to text fields. This menu is never shown (the app is
+    /// an accessory app), but it lets the settings dialogs accept ⌘X, ⌘C, ⌘V, ⌘A and ⌘Z.
+    static func editMenuBar() -> NSMenu {
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        editItem.submenu = edit
+        let bar = NSMenu()
+        bar.addItem(NSMenuItem(title: "", action: nil, keyEquivalent: ""))   // app menu slot
+        bar.addItem(editItem)
+        return bar
     }
 
     // MARK: Status item
